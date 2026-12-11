@@ -4,3 +4,5 @@ node_modules/
 dist/
 fixtures/**/.build/
 fixtures/**/.swiftpm/
+swift-helper/.build/
+swift-helper/.swiftpm/

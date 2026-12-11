@@ -1,0 +1,322 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { join, posix } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
+import type { FastAnalyzer, FileFacts, ResolveContext } from '../../src/lang/analyzer.js';
+import type { GraphEdge, GraphNode } from '../../src/model/graph.js';
+import { loadSwiftFast } from '../../src/lang/swift/index.js';
+
+const BASIC = fileURLToPath(new URL('../../fixtures/swift/Basic/', import.meta.url));
+
+interface ExpectedEdge { from: string; to: string; kind: string; confidence: string; candidates?: string[] }
+const expected = JSON.parse(readFileSync(join(BASIC, 'expected.json'), 'utf8')) as { fast: ExpectedEdge[] };
+
+const key = (e: ExpectedEdge): string => `${e.from} -> ${e.to} :${e.kind}`;
+/** Forma comparable de una arista: from, to, kind, confidence y candidates (si hay). */
+const shape = (edges: readonly (GraphEdge | ExpectedEdge)[]): ExpectedEdge[] =>
+  edges
+    .map((e) => ({
+      from: e.from, to: e.to, kind: e.kind, confidence: e.confidence,
+      ...(e.candidates ? { candidates: e.candidates } : {}),
+    }))
+    .sort((a, b) => key(a).localeCompare(key(b)));
+
+/** ctx trivial de la Tarea 4: todo bajo Sources/Basic, sin capa, producción. */
+const ROOT = 'Sources/Basic';
+const trivialCtx: ResolveContext = {
+  sourceRootOf: () => ROOT,
+  place: (f) => ({
+    groups: (f.startsWith(`${ROOT}/`) ? f.slice(ROOT.length + 1) : f).split('/').slice(0, -1),
+    layer: null,
+    layerGuessed: false,
+  }),
+  originOf: () => 'production',
+};
+/** Para fuentes en línea: raíz '' y grupos = carpetas. */
+const flatCtx: ResolveContext = {
+  sourceRootOf: () => '',
+  place: (f) => ({ groups: f.split('/').slice(0, -1), layer: null, layerGuessed: false }),
+  originOf: () => 'production',
+};
+
+function swiftFilesUnder(dir: string): string[] {
+  return (readdirSync(join(BASIC, dir), { recursive: true }) as string[])
+    .map((p) => posix.join(dir, p.split('\\').join('/')))
+    .filter((p) => p.endsWith('.swift'))
+    .sort();
+}
+
+let fast: FastAnalyzer;
+beforeAll(async () => { fast = await loadSwiftFast(); });
+
+function analyze(sources: Record<string, string>): Map<string, FileFacts> {
+  return new Map(Object.entries(sources).map(([f, s]) => [f, fast.analyzeFile(f, s)]));
+}
+function graphOf(sources: Record<string, string>, ctx: ResolveContext = flatCtx) {
+  const { nodes, edges } = fast.resolve(analyze(sources), ctx);
+  return { nodes, edges, byId: new Map(nodes.map((n) => [n.id, n])) };
+}
+const basicSources = (): Record<string, string> =>
+  Object.fromEntries(swiftFilesUnder('Sources').map((f) => [f, readFileSync(join(BASIC, f), 'utf8')]));
+
+describe('swiftFast + resolve sobre fixtures/swift/Basic/Sources', () => {
+  it('produce exactamente las aristas de expected.fast', () => {
+    const { edges } = graphOf(basicSources(), trivialCtx);
+    expect(shape(edges)).toEqual(shape(expected.fast));
+  });
+
+  it('cada arista tiene id, evidencia y extremos que existen', () => {
+    const { edges, byId } = graphOf(basicSources(), trivialCtx);
+    for (const e of edges) {
+      expect(e.id).toBe(`${e.from}->${e.to}:${e.kind}`);
+      expect(byId.has(e.from)).toBe(true);
+      expect(byId.has(e.to)).toBe(true);
+      expect(e.evidence.line).toBeGreaterThan(0);
+    }
+    const warm = edges.find((e) => e.from.endsWith('#CheckoutViewModel.warm()'))!;
+    expect(warm.evidence).toEqual({ file: 'Sources/Basic/Presentation/CheckoutViewModel.swift', line: 15 });
+  });
+
+  it('nodos de grupo, tipo, función y propiedad con su padre; ids únicos', () => {
+    const { nodes, byId } = graphOf(basicSources(), trivialCtx);
+    expect(new Set(nodes.map((n) => n.id)).size).toBe(nodes.length);
+    expect(byId.get('group:Sources/Basic')).toMatchObject({ kind: 'group', name: 'Basic', parent: null, origin: 'production' });
+    expect(byId.get('group:Sources/Basic/Data')).toMatchObject({ kind: 'group', name: 'Data', parent: 'group:Sources/Basic' });
+    expect(byId.get('Sources/Basic/Data/Cache.swift#Cache')).toMatchObject({
+      kind: 'type', symbolKind: 'class', name: 'Cache', parent: 'group:Sources/Basic/Data',
+      file: 'Sources/Basic/Data/Cache.swift', range: { startLine: 1, endLine: 4 }, nameLine: 1, origin: 'production',
+    });
+    expect(byId.get('Sources/Basic/Data/Cache.swift#Cache.load()')).toMatchObject({
+      kind: 'function', symbolKind: 'function', name: 'load()', parent: 'Sources/Basic/Data/Cache.swift#Cache',
+    });
+    expect(byId.get('Sources/Basic/Data/Cache.swift#Cache.store')).toMatchObject({
+      kind: 'property', symbolKind: 'property', parent: 'Sources/Basic/Data/Cache.swift#Cache',
+    });
+    expect(byId.get('Sources/Basic/Data/Cache.swift#Cache')!.layer).toBeUndefined();
+    expect(nodes.filter((n) => n.kind === 'type')).toHaveLength(8);
+  });
+
+  it('un nodo dentro de #if DEBUG tiene origin debug (y sus miembros también)', () => {
+    const { byId } = graphOf(basicSources(), trivialCtx);
+    expect(byId.get('Sources/Basic/Data/FakeOrderRepository.swift#FakeOrderRepository')!.origin).toBe('debug');
+    expect(byId.get('Sources/Basic/Data/FakeOrderRepository.swift#FakeOrderRepository.submit(_:)')!.origin).toBe('debug');
+    expect(byId.get('Sources/Basic/Data/OrderRepository.swift#OrderRepository')!.origin).toBe('production');
+  });
+});
+
+describe('swiftFast.analyzeFile', () => {
+  it('FileFacts completo: decls, refs, stats, imports, debugRanges, parseError', () => {
+    const src = '#if canImport(UIKit)\nimport UIKit\n#endif\nimport Foundation\n#if DEBUG\nstruct A { func f() { g() } }\n#endif\n';
+    const f = fast.analyzeFile('X/A.swift', src);
+    expect(f.file).toBe('X/A.swift');
+    expect(f.imports).toEqual(['UIKit', 'Foundation']);
+    expect(f.debugRanges).toEqual([{ startLine: 5, endLine: 7 }]);
+    expect(f.decls.map((d) => d.qualified)).toEqual(['A', 'A.f()']);
+    expect(f.refs).toEqual([{ fromQualified: 'A.f()', kind: 'call', name: 'g', labels: [], line: 6 }]);
+    expect(f.stats).toEqual([{ qualified: 'A.f()', lines: 1, complexity: 1 }]);
+    expect(f.parseError).toBe(false);
+    expect(f.skipped).toBeUndefined();
+  });
+
+  it('archivo de más de 1 MB: skipped too-large, listas vacías, en < 50 ms', () => {
+    const line = 'let value = computeSomething(alpha: 1, beta: 2, gamma: 3)\n';
+    const src = line.repeat(Math.ceil(1_200_000 / line.length));
+    expect(Buffer.byteLength(src)).toBeGreaterThan(1_200_000 - line.length);
+    const t0 = performance.now();
+    const f = fast.analyzeFile('Gen/Huge.swift', src);
+    const ms = performance.now() - t0;
+    expect(f).toEqual({
+      file: 'Gen/Huge.swift', decls: [], refs: [], stats: [], imports: [], debugRanges: [],
+      parseError: false, skipped: 'too-large',
+    });
+    expect(ms).toBeLessThan(50);
+  });
+
+  it('sintaxis rota: parseError en los hechos y en los nodos', () => {
+    const { nodes } = graphOf({ 'A.swift': 'struct A {\n  let x: Int\n  func f() { let = }\n}\n' });
+    const types = nodes.filter((n) => n.kind !== 'group');
+    expect(types.map((n) => n.id)).toEqual(['A.swift#A', 'A.swift#A.x', 'A.swift#A.f()']);
+    for (const n of types) expect(n.parseError).toBe(true);
+    const ok = graphOf({ 'B.swift': 'struct B {}\n' }).byId.get('B.swift#B')!;
+    expect(ok.parseError).toBeUndefined();
+  });
+
+  it('referencias: anotaciones, genéricos, constructores y llamadas con receptor', () => {
+    const src = [
+      'struct A: P {',
+      '  let b: B',
+      '  var g: Box<Item>?',
+      '  func f(x y: Repo, _ z: [Elem]) -> Ret {',
+      '    let r = Repo()',
+      '    r.save(id: 1)',
+      '    y.load { _ in }',
+      '    $0.go()',
+      '    self.b.run()',
+      '    helper(1)',
+      '    Factory.make()',
+      '    let w = Gen<Arg>()',
+      '    Outer.Inner.make()',
+      '    super.go()',
+      '  }',
+      '}',
+    ].join('\n');
+    const refs = fast.analyzeFile('A.swift', src).refs;
+    const show = refs.map((r) => `${r.fromQualified}|${r.kind}|${r.name}|${(r.labels ?? []).join(',')}|${r.receiver ?? ''}|${r.line}`);
+    expect(show).toEqual([
+      'A.b|type|B|||2',
+      'A.g|type|Box|||3',
+      'A.g|type|Item|||3',
+      'A.f(x:_:)|type|Repo|||4',
+      'A.f(x:_:)|type|Elem|||4',
+      'A.f(x:_:)|type|Ret|||4',
+      'A.f(x:_:)|construct|Repo|||5',
+      'A.f(x:_:)|member-call|save|id|Repo|6',
+      'A.f(x:_:)|member-call|load|*|Repo|7',
+      'A.f(x:_:)|member-call|go|||8',
+      'A.f(x:_:)|member-call|run||B|9',
+      'A.f(x:_:)|call|helper|_||10',
+      'A.f(x:_:)|member-call|make||Factory|11',
+      'A.f(x:_:)|construct|Gen|||12',
+      'A.f(x:_:)|type|Arg|||12',
+      'A.f(x:_:)|member-call|make||Inner|13',
+    ]);
+  });
+
+  it('lanza un error claro si se llama antes de loadSwiftFast', async () => {
+    vi.resetModules();
+    const fresh = await import('../../src/lang/swift/index.js');
+    expect(() => fresh.swiftFast.analyzeFile('A.swift', 'struct A {}')).toThrow(/loadSwiftFast/);
+  });
+});
+
+describe('resolve: reglas', () => {
+  const edgesOf = (sources: Record<string, string>) => shape(graphOf(sources).edges);
+
+  it('extensión en el mismo archivo: un solo nodo, conformances fusionadas', () => {
+    const { nodes, edges, byId } = graphOf({
+      'A.swift': 'struct A {}\nextension A: P {\n  func x() {}\n}\n',
+      'P.swift': 'protocol P {}\n',
+    });
+    expect(nodes.filter((n) => n.id === 'A.swift#A')).toHaveLength(1);
+    expect(byId.get('A.swift#A')!.symbolKind).toBe('struct');
+    expect(byId.get('A.swift#A.x()')!.parent).toBe('A.swift#A');
+    expect(shape(edges)).toEqual([{ from: 'A.swift#A', to: 'P.swift#P', kind: 'implements', confidence: 'probable' }]);
+    expect(edges[0]!.evidence).toEqual({ file: 'A.swift', line: 2 });
+  });
+
+  it('extensión en otro archivo: miembros con id propio y padre = el tipo; conformance desde el tipo', () => {
+    const { nodes, edges, byId } = graphOf({
+      'Model/A.swift': 'struct A {}\n',
+      'Model/P.swift': 'protocol P { func y() }\n',
+      'Ext/A+P.swift': 'extension A: P {\n  func y() {}\n}\n',
+    });
+    expect(byId.has('Ext/A+P.swift#A')).toBe(false);
+    expect(byId.get('Ext/A+P.swift#A.y()')).toMatchObject({ kind: 'function', parent: 'Model/A.swift#A' });
+    expect(nodes.some((n) => n.symbolKind === 'extension')).toBe(false);
+    expect(shape(edges)).toEqual([{ from: 'Model/A.swift#A', to: 'Model/P.swift#P', kind: 'implements', confidence: 'probable' }]);
+    expect(edges[0]!.evidence).toEqual({ file: 'Ext/A+P.swift', line: 1 });
+  });
+
+  it('extensión de un tipo que no es único: miembros cuelgan del grupo de su carpeta', () => {
+    const { byId } = graphOf({
+      'X/A.swift': 'struct A {}\n',
+      'Y/A.swift': 'struct A {}\n',
+      'Ext/A+.swift': 'extension A {\n  func z() {}\n}\n',
+    });
+    expect(byId.get('Ext/A+.swift#A.z()')!.parent).toBe('group:Ext');
+  });
+
+  it('sobrecargas que chocan en el mismo id: un solo nodo', () => {
+    const { nodes } = graphOf({ 'A.swift': 'struct A {\n  func f(_ a: Int) {}\n  func f(_ b: String) {}\n}\n' });
+    expect(nodes.filter((n) => n.id === 'A.swift#A.f(_:)')).toHaveLength(1);
+    expect(nodes.find((n) => n.id === 'A.swift#A.f(_:)')!.range).toEqual({ startLine: 2, endLine: 2 });
+  });
+
+  it('mismo nombre de tipo en 2 archivos: ambiguous con candidatos', () => {
+    expect(edgesOf({
+      'X/Dup.swift': 'struct Dup {}\n',
+      'Y/Dup.swift': 'struct Dup {}\n',
+      'U.swift': 'struct U {\n  let d: Dup\n}\n',
+    })).toEqual(shape([{
+      from: 'U.swift#U.d', to: 'X/Dup.swift#Dup', kind: 'uses', confidence: 'ambiguous',
+      candidates: ['X/Dup.swift#Dup', 'Y/Dup.swift#Dup'],
+    }]));
+  });
+
+  it('llamada libre: método propio, si no una función global única; si no, nada', () => {
+    expect(edgesOf({
+      'A.swift': 'struct A {\n  func f() { g(); h(); print(1) }\n  func g() {}\n}\n',
+      'G.swift': 'func g() {}\nfunc h() {}\n',
+    })).toEqual(shape([
+      { from: 'A.swift#A.f()', to: 'A.swift#A.g()', kind: 'calls', confidence: 'probable' },
+      { from: 'A.swift#A.f()', to: 'G.swift#h()', kind: 'calls', confidence: 'probable' },
+    ]));
+  });
+
+  it('receptor con tipo conocido (local inferido o estático) y sin el miembro', () => {
+    expect(edgesOf({
+      'Repo.swift': 'final class Repo {\n  func save() {}\n  static func make() -> Int { 0 }\n}\n',
+      'Other.swift': 'final class Other {\n  func save() {}\n  func missing() {}\n}\n',
+      'A.swift': 'struct A {\n  let o: Repo\n  func f() {\n    let r = Repo()\n    r.save()\n    _ = Repo.make()\n    o.missing()\n  }\n}\n',
+    })).toEqual(shape([
+      { from: 'A.swift#A.f()', to: 'Repo.swift#Repo', kind: 'creates', confidence: 'probable' },
+      { from: 'A.swift#A.f()', to: 'Repo.swift#Repo.make()', kind: 'calls', confidence: 'probable' },
+      { from: 'A.swift#A.f()', to: 'Repo.swift#Repo.save()', kind: 'calls', confidence: 'probable' },
+      { from: 'A.swift#A.o', to: 'Repo.swift#Repo', kind: 'uses', confidence: 'probable' },
+    ]));
+  });
+
+  it('el miembro se busca también en los supertipos del proyecto', () => {
+    expect(edgesOf({
+      'Base.swift': 'class Base {\n  func ping() {}\n}\n',
+      'Sub.swift': 'final class Sub: Base {}\n',
+      'A.swift': 'struct A {\n  func f(s: Sub) { s.ping() }\n}\n',
+    })).toEqual(shape([
+      { from: 'A.swift#A.f(s:)', to: 'Base.swift#Base.ping()', kind: 'calls', confidence: 'probable' },
+      { from: 'A.swift#A.f(s:)', to: 'Sub.swift#Sub', kind: 'uses', confidence: 'probable' },
+      { from: 'Sub.swift#Sub', to: 'Base.swift#Base', kind: 'inherits', confidence: 'probable' },
+    ]));
+  });
+
+  it('sin auto-aristas: referencias al propio nodo o a su tipo ancestro se omiten', () => {
+    expect(edgesOf({
+      'Node.swift': 'final class Node {\n  var next: Node?\n  func clone() -> Node { Node() }\n  func again() { again() }\n}\n',
+    })).toEqual(shape([]));
+  });
+
+  it('creates subsume a uses para el mismo (from, to)', () => {
+    expect(edgesOf({
+      'Repo.swift': 'struct Repo {}\n',
+      'A.swift': 'struct A {\n  func f() {\n    let r: Repo = Repo()\n    _ = r\n  }\n}\n',
+    })).toEqual(shape([{ from: 'A.swift#A.f()', to: 'Repo.swift#Repo', kind: 'creates', confidence: 'probable' }]));
+  });
+
+  it('una arista probable gana a una ambigua con el mismo id', () => {
+    const { edges } = graphOf({
+      'Cache.swift': 'final class Cache {\n  func load() {}\n}\n',
+      'Store.swift': 'final class Store {\n  func load() {}\n}\n',
+      'A.swift': 'struct A {\n  func f(c: Cache, xs: [Int]) {\n    xs.forEach { $0.load() }\n    c.load()\n  }\n}\n',
+    });
+    const call = edges.find((e) => e.kind === 'calls')!;
+    expect(call).toMatchObject({ to: 'Cache.swift#Cache.load()', confidence: 'probable' });
+    expect(call.candidates).toBeUndefined();
+    expect(edges.filter((e) => e.kind === 'calls')).toHaveLength(1);
+  });
+
+  it('origen de los grupos: production si algún descendiente lo es', () => {
+    const ctx: ResolveContext = {
+      ...flatCtx,
+      originOf: (f) => (f.startsWith('T/') ? 'test' : 'production'),
+    };
+    const { byId } = graphOf({ 'T/A.swift': 'struct A {}\n', 'P/B.swift': 'struct B {}\n', 'P/Sub/C.swift': 'struct C {}\n' }, ctx);
+    expect(byId.get('group:T')).toMatchObject({ origin: 'test', parent: null, name: 'T' });
+    expect(byId.get('group:P')!.origin).toBe('production');
+    expect(byId.get('group:P/Sub')).toMatchObject({ parent: 'group:P', name: 'Sub' });
+    expect(byId.get('T/A.swift#A')!.parent).toBe('group:T');
+  });
+
+  it('nodos sin grupos ni raíz cuelgan de null', () => {
+    const n: GraphNode = graphOf({ 'Main.swift': 'func main() {}\n' }).byId.get('Main.swift#main()')!;
+    expect(n.parent).toBeNull();
+  });
+});

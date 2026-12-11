@@ -1,0 +1,285 @@
+import type { FileFacts, RawDecl, RawRef, ResolveContext } from '../analyzer.js';
+import type {
+  EdgeKind, GraphEdge, GraphNode, NodeId, Origin, SourceRange, SymbolKind,
+} from '../../model/graph.js';
+import { edgeId, groupId, nodeId } from '../../model/ids.js';
+import { TRAILING_LABEL } from './references.js';
+
+interface TypeInfo { id: NodeId; symbolKind: SymbolKind }
+interface Fn { id: NodeId; labels: string[] }
+
+/** `execute(items:)` -> { base: 'execute', labels: ['items'] }. */
+function splitSig(sig: string): { base: string; labels: string[] } {
+  const i = sig.indexOf('(');
+  if (i < 0) return { base: sig, labels: [] };
+  return { base: sig.slice(0, i), labels: sig.slice(i + 1, sig.lastIndexOf(')')).split(':').filter((l) => l !== '') };
+}
+
+const labelsMatch = (ref: readonly string[], fn: readonly string[]): boolean =>
+  ref.length === fn.length && ref.every((l, i) => l === TRAILING_LABEL || l === fn[i]);
+
+const inside = (r: SourceRange, ranges: readonly SourceRange[]): boolean =>
+  ranges.some((d) => d.startLine <= r.startLine && r.endLine <= d.endLine);
+
+const lastSegment = (q: string): string => q.slice(q.lastIndexOf('.') + 1);
+
+function push<K, V>(m: Map<K, V[]>, k: K, v: V): void {
+  const list = m.get(k);
+  if (list) list.push(v); else m.set(k, [v]);
+}
+
+const ORIGIN_TIE_ORDER: Origin[] = ['test', 'debug', 'other-target'];
+
+/**
+ * Hechos de todos los archivos -> nodos (grupos, tipos, funciones, propiedades) y aristas
+ * con confianza. Solo se enlazan símbolos del proyecto; lo externo se ignora.
+ */
+export function resolve(
+  all: ReadonlyMap<string, FileFacts>,
+  ctx: ResolveContext,
+): { nodes: GraphNode[]; edges: GraphEdge[] } {
+  const files = [...all.keys()].sort();
+  const nodes = new Map<NodeId, GraphNode>();
+
+  // ---- grupos (perezosos: solo los que tienen algún nodo debajo)
+  interface FileInfo { file: string; facts: FileFacts; root: string; groups: string[]; layer: string | null; layerGuessed: boolean; origin: Origin }
+  const info = new Map<string, FileInfo>();
+  for (const f of files) {
+    const facts = all.get(f)!;
+    if (facts.skipped) continue;
+    const p = ctx.place(f);
+    info.set(f, { file: f, facts, root: ctx.sourceRootOf(f).replace(/^\/+|\/+$/g, ''), groups: p.groups, layer: p.layer, layerGuessed: p.layerGuessed, origin: ctx.originOf(f) });
+  }
+
+  const leafGroup = (fi: FileInfo): NodeId | null => {
+    let parent: NodeId | null = null;
+    const ensure = (path: string, name: string): void => {
+      const id = groupId(path);
+      if (!nodes.has(id)) nodes.set(id, { id, kind: 'group', name, parent, origin: 'production' });
+      parent = id;
+    };
+    if (fi.root) ensure(fi.root, fi.root.slice(fi.root.lastIndexOf('/') + 1));
+    let path = fi.root;
+    for (const g of fi.groups) {
+      path = path ? `${path}/${g}` : g;
+      ensure(path, g);
+    }
+    return parent;
+  };
+
+  const mkNode = (fi: FileInfo, d: RawDecl, parent: NodeId | null): GraphNode => {
+    const n: GraphNode = {
+      id: nodeId(fi.file, d.qualified),
+      kind: d.kind,
+      name: d.name,
+      parent,
+      symbolKind: d.symbolKind,
+      file: fi.file,
+      range: d.range,
+      nameLine: d.nameLine,
+      origin: inside(d.range, fi.facts.debugRanges) ? 'debug' : fi.origin,
+    };
+    if (fi.layer !== null) { n.layer = fi.layer; n.layerGuessed = fi.layerGuessed; }
+    if (fi.facts.parseError) n.parseError = true;
+    return n;
+  };
+
+  // ---- pasada 1: tipos (no extensiones) e índices por nombre
+  const typesByName = new Map<string, TypeInfo[]>();
+  const typesByQualified = new Map<string, TypeInfo[]>();
+  const inherits = new Map<NodeId, string[]>(); // nombres de supertipos (tipo + sus extensiones)
+  const typeDecls: [string, RawDecl][] = [];
+  for (const [f, fi] of info) {
+    for (const d of fi.facts.decls) {
+      if (d.kind !== 'type' || d.symbolKind === 'extension') continue;
+      const id = nodeId(f, d.qualified);
+      if (!nodes.has(id)) {
+        nodes.set(id, mkNode(fi, d, null));
+        typeDecls.push([f, d]);
+        const t = { id, symbolKind: d.symbolKind };
+        push(typesByName, d.name, t);
+        push(typesByQualified, d.qualified, t);
+      }
+      for (const name of d.inherits) push(inherits, id, name);
+    }
+  }
+
+  const isType = (id: NodeId): boolean => nodes.get(id)?.kind === 'type';
+  /** Nodo del tipo extendido: el del mismo archivo, o el único del proyecto con ese nombre. */
+  const extended = (f: string, q: string): NodeId | null => {
+    const local = nodeId(f, q);
+    if (isType(local)) return local;
+    const byQ = typesByQualified.get(q);
+    if (byQ) return byQ.length === 1 ? byQ[0]!.id : null;
+    const byName = typesByName.get(lastSegment(q));
+    return byName?.length === 1 ? byName[0]!.id : null;
+  };
+  /** Dueño de un miembro: el nodo del tipo si se conoce; si no, `ext:<tipo extendido>`. */
+  const ownerKey = (f: string, parentQ: string | null): string | null =>
+    parentQ === null ? null : (extended(f, parentQ) ?? `ext:${parentQ}`);
+
+  // ---- pasada 2: padres de los tipos, extensiones y miembros
+  for (const [f, d] of typeDecls) {
+    const fi = info.get(f)!;
+    const owner = d.parentQualified === null ? null : extended(f, d.parentQualified);
+    nodes.get(nodeId(f, d.qualified))!.parent = owner ?? leafGroup(fi);
+  }
+
+  const ownerOf = new Map<NodeId, string | null>();
+  const memberIndex = new Map<string, Fn[]>(); // `${ownerKey}\0${base}`
+  const methodsByBase = new Map<string, Fn[]>();
+  const freeFns = new Map<string, Fn[]>();
+  const extFrom = new Map<string, NodeId>(); // `${file}\0${qualified}` de una extensión -> tipo extendido
+  for (const [f, fi] of info) {
+    for (const d of fi.facts.decls) {
+      if (d.kind === 'type') {
+        if (d.symbolKind !== 'extension') { ownerOf.set(nodeId(f, d.qualified), nodeId(f, d.qualified)); continue; }
+        const target = extended(f, d.qualified);
+        if (target === null) continue;
+        extFrom.set(`${f}\0${d.qualified}`, target);
+        for (const name of d.inherits) push(inherits, target, name);
+        continue;
+      }
+      const id = nodeId(f, d.qualified);
+      if (nodes.has(id)) continue; // sobrecarga con el mismo id: un solo nodo
+      const owner = ownerKey(f, d.parentQualified);
+      const parent = owner !== null && !owner.startsWith('ext:') ? owner : leafGroup(fi);
+      nodes.set(id, mkNode(fi, d, parent));
+      ownerOf.set(id, owner);
+      if (d.symbolKind !== 'function') continue;
+      const { base, labels } = splitSig(d.name);
+      const fn = { id, labels };
+      if (owner === null) push(freeFns, base, fn);
+      else { push(memberIndex, `${owner}\0${base}`, fn); push(methodsByBase, base, fn); }
+    }
+  }
+
+  // ---- aristas
+  const edges = new Map<string, GraphEdge>();
+  const add = (from: NodeId, targets: NodeId[], kind: EdgeKind, file: string, line: number): void => {
+    const uniq = [...new Set(targets)].sort();
+    if (uniq.length === 0) return;
+    const to = uniq[0]!;
+    const id = edgeId(from, to, kind);
+    const ambiguous = uniq.length > 1;
+    const prev = edges.get(id);
+    if (prev && (prev.confidence !== 'ambiguous' || ambiguous)) return; // la primera evidencia gana
+    edges.set(id, {
+      id, from, to, kind,
+      confidence: ambiguous ? 'ambiguous' : 'probable',
+      ...(ambiguous ? { candidates: uniq } : {}),
+      evidence: { file, line },
+    });
+  };
+
+  const selfOrAncestor = (target: NodeId, from: NodeId): boolean => {
+    for (let p: NodeId | null = from; p !== null; p = nodes.get(p)?.parent ?? null) if (p === target) return true;
+    return false;
+  };
+
+  const supers = new Map<NodeId, NodeId[]>();
+  const supersOf = (t: NodeId): NodeId[] => {
+    let s = supers.get(t);
+    if (!s) {
+      s = (inherits.get(t) ?? []).flatMap((name) => (typesByName.get(name) ?? []).map((x) => x.id));
+      supers.set(t, s);
+    }
+    return s;
+  };
+  const matching = (key: string, labels: readonly string[]): NodeId[] =>
+    (memberIndex.get(key) ?? []).filter((fn) => labelsMatch(labels, fn.labels)).map((fn) => fn.id);
+  /** Miembro `base(labels)` del tipo o, si no lo tiene, del primer supertipo del proyecto que lo tenga. */
+  const memberOf = (owner: string, base: string, labels: readonly string[]): NodeId[] => {
+    if (owner.startsWith('ext:')) return matching(`${owner}\0${base}`, labels);
+    const seen = new Set<NodeId>([owner]);
+    for (let queue = [owner]; queue.length > 0;) {
+      const next: NodeId[] = [];
+      for (const t of queue) {
+        const hit = matching(`${t}\0${base}`, labels);
+        if (hit.length > 0) return hit;
+        for (const s of supersOf(t)) if (!seen.has(s)) { seen.add(s); next.push(s); }
+      }
+      queue = next;
+    }
+    return [];
+  };
+
+  const resolveRef = (from: NodeId, r: RawRef, file: string): void => {
+    if (r.kind === 'type' || r.kind === 'construct') {
+      const ids = (typesByName.get(r.name) ?? []).map((t) => t.id);
+      if (ids.some((t) => selfOrAncestor(t, from))) return;
+      add(from, ids, r.kind === 'type' ? 'uses' : 'creates', file, r.line);
+      return;
+    }
+    const labels = r.labels ?? [];
+    let cands: NodeId[];
+    if (r.kind === 'member-call') {
+      if (r.receiver === undefined) {
+        cands = (methodsByBase.get(r.name) ?? []).filter((fn) => labelsMatch(labels, fn.labels)).map((fn) => fn.id);
+      } else {
+        const types = typesByName.get(r.receiver);
+        cands = types ? types.flatMap((t) => memberOf(t.id, r.name, labels)) : [];
+        if (cands.length === 0) cands = memberOf(`ext:${r.receiver}`, r.name, labels);
+      }
+    } else {
+      // llamada libre: método del propio tipo; si no hay, función global única
+      const owner = ownerOf.get(from) ?? null;
+      const own = owner === null ? [] : memberOf(owner, r.name, labels);
+      if (own.length > 0) cands = own;
+      else {
+        const free = (freeFns.get(r.name) ?? []).filter((fn) => labelsMatch(labels, fn.labels)).map((fn) => fn.id);
+        cands = free.length === 1 ? free : [];
+      }
+    }
+    add(from, cands.filter((c) => c !== from), 'calls', file, r.line);
+  };
+
+  for (const [f, fi] of info) {
+    // herencia y conformances declaradas en este archivo (tipos y extensiones)
+    for (const d of fi.facts.decls) {
+      if (d.kind !== 'type' || d.inherits.length === 0) continue;
+      const from = d.symbolKind === 'extension' ? extFrom.get(`${f}\0${d.qualified}`) : nodeId(f, d.qualified);
+      if (from === undefined) continue;
+      for (const name of d.inherits) {
+        const ids = (typesByName.get(name) ?? []).map((t) => t.id).filter((t) => t !== from).sort();
+        if (ids.length === 0) continue;
+        const kind: EdgeKind = nodes.get(ids[0]!)!.symbolKind === 'protocol' ? 'implements' : 'inherits';
+        add(from, ids, kind, f, d.nameLine);
+      }
+    }
+    for (const r of fi.facts.refs) {
+      const own = nodeId(f, r.fromQualified);
+      const from = nodes.has(own) ? own : extFrom.get(`${f}\0${r.fromQualified}`);
+      if (from !== undefined) resolveRef(from, r, f);
+    }
+  }
+
+  // creates subsume a uses en el mismo (from, to)
+  for (const [id, e] of edges) {
+    if (e.kind === 'uses' && edges.has(edgeId(e.from, e.to, 'creates'))) edges.delete(id);
+  }
+
+  // ---- origen de los grupos: production si algún descendiente lo es; si no, el más común
+  const counts = new Map<NodeId, Map<Origin, number>>();
+  for (const n of nodes.values()) {
+    if (n.kind === 'group') continue;
+    for (let p = n.parent; p !== null; p = nodes.get(p)?.parent ?? null) {
+      if (nodes.get(p)?.kind !== 'group') continue;
+      let c = counts.get(p);
+      if (!c) { c = new Map(); counts.set(p, c); }
+      c.set(n.origin, (c.get(n.origin) ?? 0) + 1);
+    }
+  }
+  for (const [g, c] of counts) {
+    let origin: Origin = 'production';
+    if (!c.has('production')) {
+      let best = -1;
+      for (const o of ORIGIN_TIE_ORDER) if ((c.get(o) ?? 0) > best) { best = c.get(o) ?? 0; origin = o; }
+    }
+    nodes.get(g)!.origin = origin;
+  }
+
+  // grupos primero: cada padre aparece antes que sus hijos
+  const all_ = [...nodes.values()];
+  return { nodes: [...all_.filter((n) => n.kind === 'group'), ...all_.filter((n) => n.kind !== 'group')], edges: [...edges.values()] };
+}

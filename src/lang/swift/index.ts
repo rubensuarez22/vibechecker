@@ -1,0 +1,61 @@
+import type Parser from 'web-tree-sitter';
+import type { FastAnalyzer, FileFacts } from '../analyzer.js';
+import { loadSwiftParser } from '../treeSitter.js';
+import { functionStats } from './complexity.js';
+import { debugRanges } from './debugRegions.js';
+import { extractDecls } from './declarations.js';
+import { extractRefs } from './references.js';
+import { resolve } from './resolve.js';
+
+/** Archivos más grandes (en bytes UTF-8) se omiten sin parsear: `skipped: 'too-large'`. */
+export const MAX_FILE_BYTES = 1_000_000;
+
+let parser: Parser | undefined;
+
+/** Módulos importados (`import UIKit`, `import struct Foo.Bar` -> `Foo`), en orden. */
+function importsOf(root: Parser.SyntaxNode): string[] {
+  const out: string[] = [];
+  for (const c of root.namedChildren) {
+    if (c.type !== 'import_declaration') continue;
+    const id = c.namedChildren.find((k) => k.type === 'identifier');
+    const mod = id?.namedChildren.find((k) => k.type === 'simple_identifier')?.text ?? id?.text;
+    if (mod) out.push(mod);
+  }
+  return out;
+}
+
+/** Capa rápida de Swift (tree-sitter). Usar `loadSwiftFast()` antes de `analyzeFile`. */
+export const swiftFast: FastAnalyzer = {
+  language: 'swift',
+  extensions: ['.swift'],
+
+  analyzeFile(relFile: string, source: string): FileFacts {
+    if (!parser) throw new Error('swiftFast.analyzeFile: el parser Swift no está cargado; espera a loadSwiftFast() antes');
+    if (Buffer.byteLength(source, 'utf8') > MAX_FILE_BYTES) {
+      return { file: relFile, decls: [], refs: [], stats: [], imports: [], debugRanges: [], parseError: false, skipped: 'too-large' };
+    }
+    const tree = parser.parse(source);
+    try {
+      const decls = extractDecls(tree, source);
+      return {
+        file: relFile,
+        decls,
+        refs: extractRefs(tree, decls),
+        stats: functionStats(tree),
+        imports: importsOf(tree.rootNode),
+        debugRanges: debugRanges(source),
+        parseError: tree.rootNode.hasError,
+      };
+    } finally {
+      tree.delete(); // memoria wasm
+    }
+  },
+
+  resolve,
+};
+
+/** Carga la gramática (una vez) y devuelve el adaptador listo para usar. */
+export async function loadSwiftFast(): Promise<FastAnalyzer> {
+  parser = await loadSwiftParser();
+  return swiftFast;
+}

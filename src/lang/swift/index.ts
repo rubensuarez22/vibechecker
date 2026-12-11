@@ -59,3 +59,5 @@ export async function loadSwiftFast(): Promise<FastAnalyzer> {
   parser = await loadSwiftParser();
   return swiftFast;
 }
+
+export { swiftExact } from './exactIndex.js';

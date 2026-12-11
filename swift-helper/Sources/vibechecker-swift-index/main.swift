@@ -11,6 +11,7 @@
 // Only `.swift` files under the real path of --root are read (hidden folders,
 // DerivedData, Pods and node_modules are skipped). `occ` lines are limited to
 // symbols that have a `symbol` line, so references into the SDK are dropped.
+// `relatedUsr` is the baseOf / overrideOf / extendedBy relation (in that order).
 
 import Foundation
 import IndexStoreDB
@@ -237,7 +238,8 @@ func dump(_ options: Options) throws {
             if let container = firstRelated(occ, [.calledBy, .containedBy]) {
                 fields.append(("containerUsr", .string(container)))
             }
-            if let related = firstRelated(occ, [.baseOf, .overrideOf]) {
+            // extendedBy -> the extension symbol, so `extension Foo: P` maps back to Foo.
+            if let related = firstRelated(occ, [.baseOf, .overrideOf, .extendedBy]) {
                 fields.append(("relatedUsr", .string(related)))
             }
             Out.line(fields)

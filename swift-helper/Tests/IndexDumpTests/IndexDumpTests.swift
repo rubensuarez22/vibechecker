@@ -178,6 +178,52 @@ struct IndexDumpTests {
         #expect(base != nil)
     }
 
+    /// `extension Foo: P` -> the `extendedBy` occurrence of Foo and the `baseOf` occurrence
+    /// of P both relate to the extension symbol, so the consumer can map the conformance to Foo.
+    @Test func extensionConformanceRelatesTheExtension() throws {
+        let fm = FileManager.default
+        let pkg = fm.temporaryDirectory.appendingPathComponent("vc-ext-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: pkg) }
+        let sources = pkg.appendingPathComponent("Sources/Ext")
+        try fm.createDirectory(at: sources, withIntermediateDirectories: true)
+        try """
+        // swift-tools-version:5.10
+        import PackageDescription
+        let package = Package(name: "Ext", targets: [.target(name: "Ext")])
+
+        """.write(to: pkg.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
+        try "protocol P {}\nstruct Foo {}\n"
+            .write(to: sources.appendingPathComponent("A.swift"), atomically: true, encoding: .utf8)
+        try "extension Foo: P {\n    func f() {}\n}\n"
+            .write(to: sources.appendingPathComponent("B.swift"), atomically: true, encoding: .utf8)
+        let build = try Self.run("/usr/bin/env", ["swift", "build"], cwd: pkg)
+        guard build.status == 0, let store = Self.findStore(in: pkg) else {
+            throw TestFailure("could not build extension package: \(build.stderr)")
+        }
+        let lib = try Self.indexStoreLib()
+        let result = try Self.runHelper(store: store.path, lib: lib.path, root: pkg.path)
+        #expect(result.status == 0, "stderr: \(result.stderr)")
+
+        let foo = try #require(Self.symbol(result.lines, name: "Foo", fileSuffix: "Sources/Ext/A.swift"))
+        let proto = try #require(Self.symbol(result.lines, name: "P", fileSuffix: "Sources/Ext/A.swift"))
+        let ext = try #require(result.lines.first {
+            $0["t"] as? String == "symbol" && $0["kind"] as? String == "extension"
+                && ($0["file"] as? String)?.hasSuffix("Sources/Ext/B.swift") == true
+        })
+        let extUsr = try #require(ext["usr"] as? String)
+        let occs = result.lines.filter { $0["t"] as? String == "occ" }
+        let extended = occs.first {
+            $0["usr"] as? String == foo["usr"] as? String
+                && ($0["roles"] as? [String])?.contains("extendedBy") == true
+        }
+        #expect(extended?["relatedUsr"] as? String == extUsr)
+        let base = occs.first {
+            $0["usr"] as? String == proto["usr"] as? String
+                && ($0["roles"] as? [String])?.contains("baseOf") == true
+        }
+        #expect(base?["relatedUsr"] as? String == extUsr)
+    }
+
     @Test func reportsErrorLineAndExitOneOnBadStore() throws {
         let lib = try Self.indexStoreLib()
         let result = try Self.runHelper(store: "/nonexistent/vibechecker/store", lib: lib.path,

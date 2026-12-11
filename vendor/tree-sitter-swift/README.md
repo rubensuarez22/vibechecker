@@ -23,4 +23,5 @@
 
     scripts/build-swift-wasm.sh
 
-Network is needed on first run. A clean rebuild reproduces the sha256 above.
+Network is needed: on first run tree-sitter-cli fetches its binary and the wasm toolchain
+(wasi-sdk, binaryen; ~180 MB, into `~/.cache/tree-sitter`) from GitHub releases. A clean rebuild reproduces the sha256 above.

@@ -1,6 +1,8 @@
 #!/bin/bash
 # Rebuilds the vendored tree-sitter-swift.wasm (npm tree-sitter-swift@0.7.1 + scanner patch).
-# Needs node/npm; first run downloads ~180 MB of toolchain into ~/.cache/tree-sitter.
+# Needs node/npm and network. On first run tree-sitter-cli downloads its own binary (npm
+# postinstall, from GitHub releases) and the wasm toolchain (wasi-sdk, binaryen; ~180 MB, also
+# from GitHub) into ~/.cache/tree-sitter.
 # usage: scripts/build-swift-wasm.sh [patch] [out.wasm]
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

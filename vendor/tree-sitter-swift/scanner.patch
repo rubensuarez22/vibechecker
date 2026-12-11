@@ -1,5 +1,5 @@
---- a/src/scanner.c	2026-12-11 12:05:15
-+++ b/src/scanner.c	2026-12-11 12:13:49
+--- a/src/scanner.c
++++ b/src/scanner.c
 @@ -128,7 +128,7 @@
      0, // EQ_EQ,
      0, // PLUS_THEN_WS,

@@ -1,0 +1,223 @@
+{
+  "fast": [
+    {
+      "from": "Sources/Basic/Presentation/CheckoutViewModel.swift#CheckoutViewModel.confirm()",
+      "to": "Sources/Basic/Domain/PlaceOrderUseCase.swift#PlaceOrderUseCase.execute(items:)",
+      "kind": "calls",
+      "confidence": "probable"
+    },
+    {
+      "from": "Sources/Basic/Domain/PlaceOrderUseCase.swift#PlaceOrderUseCase.execute(items:)",
+      "to": "Sources/Basic/Domain/Order.swift#Order",
+      "kind": "creates",
+      "confidence": "probable"
+    },
+    {
+      "from": "Sources/Basic/Domain/PlaceOrderUseCase.swift#PlaceOrderUseCase.execute(items:)",
+      "to": "Sources/Basic/Domain/OrderRepositorying.swift#OrderRepositorying.submit(_:)",
+      "kind": "calls",
+      "confidence": "probable"
+    },
+    {
+      "from": "Sources/Basic/Domain/PlaceOrderUseCase.swift#PlaceOrderUseCase.repository",
+      "to": "Sources/Basic/Domain/OrderRepositorying.swift#OrderRepositorying",
+      "kind": "uses",
+      "confidence": "probable"
+    },
+    {
+      "from": "Sources/Basic/Data/OrderRepository.swift#OrderRepository",
+      "to": "Sources/Basic/Domain/OrderRepositorying.swift#OrderRepositorying",
+      "kind": "implements",
+      "confidence": "probable"
+    },
+    {
+      "from": "Sources/Basic/Data/FakeOrderRepository.swift#FakeOrderRepository",
+      "to": "Sources/Basic/Domain/OrderRepositorying.swift#OrderRepositorying",
+      "kind": "implements",
+      "confidence": "probable"
+    },
+    {
+      "from": "Sources/Basic/Presentation/CheckoutViewModel.swift#CheckoutViewModel.backdoor",
+      "to": "Sources/Basic/Data/OrderRepository.swift#OrderRepository",
+      "kind": "creates",
+      "confidence": "probable"
+    },
+    {
+      "from": "Sources/Basic/Presentation/CheckoutViewModel.swift#CheckoutViewModel.useCase",
+      "to": "Sources/Basic/Domain/PlaceOrderUseCase.swift#PlaceOrderUseCase",
+      "kind": "uses",
+      "confidence": "probable"
+    },
+    {
+      "from": "Sources/Basic/Presentation/CheckoutViewModel.swift#CheckoutViewModel.caches",
+      "to": "Sources/Basic/Data/Cache.swift#Cache",
+      "kind": "uses",
+      "confidence": "probable"
+    },
+    {
+      "from": "Sources/Basic/Presentation/CheckoutViewModel.swift#CheckoutViewModel.warm()",
+      "to": "Sources/Basic/Data/Cache.swift#Cache.load()",
+      "kind": "calls",
+      "confidence": "ambiguous",
+      "candidates": [
+        "Sources/Basic/Data/Cache.swift#Cache.load()",
+        "Sources/Basic/Data/Store.swift#Store.load()"
+      ]
+    },
+    {
+      "from": "Sources/Basic/Data/Cache.swift#Cache.store",
+      "to": "Sources/Basic/Data/Store.swift#Store",
+      "kind": "uses",
+      "confidence": "probable"
+    },
+    {
+      "from": "Sources/Basic/Data/Store.swift#Store.cache",
+      "to": "Sources/Basic/Data/Cache.swift#Cache",
+      "kind": "uses",
+      "confidence": "probable"
+    },
+    {
+      "from": "Sources/Basic/Presentation/CheckoutViewModel.swift#CheckoutViewModel.init(useCase:)",
+      "to": "Sources/Basic/Domain/PlaceOrderUseCase.swift#PlaceOrderUseCase",
+      "kind": "uses",
+      "confidence": "probable"
+    },
+    {
+      "from": "Sources/Basic/Domain/OrderRepositorying.swift#OrderRepositorying.submit(_:)",
+      "to": "Sources/Basic/Domain/Order.swift#Order",
+      "kind": "uses",
+      "confidence": "probable"
+    },
+    {
+      "from": "Sources/Basic/Data/OrderRepository.swift#OrderRepository.submit(_:)",
+      "to": "Sources/Basic/Domain/Order.swift#Order",
+      "kind": "uses",
+      "confidence": "probable"
+    },
+    {
+      "from": "Sources/Basic/Data/FakeOrderRepository.swift#FakeOrderRepository.submit(_:)",
+      "to": "Sources/Basic/Domain/Order.swift#Order",
+      "kind": "uses",
+      "confidence": "probable"
+    }
+  ],
+  "exact": [
+    {
+      "from": "Sources/Basic/Presentation/CheckoutViewModel.swift#CheckoutViewModel.confirm()",
+      "to": "Sources/Basic/Domain/PlaceOrderUseCase.swift#PlaceOrderUseCase.execute(items:)",
+      "kind": "calls",
+      "confidence": "confirmed"
+    },
+    {
+      "from": "Sources/Basic/Domain/PlaceOrderUseCase.swift#PlaceOrderUseCase.execute(items:)",
+      "to": "Sources/Basic/Domain/Order.swift#Order",
+      "kind": "creates",
+      "confidence": "confirmed"
+    },
+    {
+      "from": "Sources/Basic/Domain/PlaceOrderUseCase.swift#PlaceOrderUseCase.execute(items:)",
+      "to": "Sources/Basic/Domain/OrderRepositorying.swift#OrderRepositorying.submit(_:)",
+      "kind": "calls",
+      "confidence": "confirmed"
+    },
+    {
+      "from": "Sources/Basic/Domain/PlaceOrderUseCase.swift#PlaceOrderUseCase.repository",
+      "to": "Sources/Basic/Domain/OrderRepositorying.swift#OrderRepositorying",
+      "kind": "uses",
+      "confidence": "confirmed"
+    },
+    {
+      "from": "Sources/Basic/Data/OrderRepository.swift#OrderRepository",
+      "to": "Sources/Basic/Domain/OrderRepositorying.swift#OrderRepositorying",
+      "kind": "implements",
+      "confidence": "confirmed"
+    },
+    {
+      "from": "Sources/Basic/Data/FakeOrderRepository.swift#FakeOrderRepository",
+      "to": "Sources/Basic/Domain/OrderRepositorying.swift#OrderRepositorying",
+      "kind": "implements",
+      "confidence": "confirmed"
+    },
+    {
+      "from": "Sources/Basic/Presentation/CheckoutViewModel.swift#CheckoutViewModel.backdoor",
+      "to": "Sources/Basic/Data/OrderRepository.swift#OrderRepository",
+      "kind": "creates",
+      "confidence": "confirmed"
+    },
+    {
+      "from": "Sources/Basic/Presentation/CheckoutViewModel.swift#CheckoutViewModel.useCase",
+      "to": "Sources/Basic/Domain/PlaceOrderUseCase.swift#PlaceOrderUseCase",
+      "kind": "uses",
+      "confidence": "confirmed"
+    },
+    {
+      "from": "Sources/Basic/Presentation/CheckoutViewModel.swift#CheckoutViewModel.caches",
+      "to": "Sources/Basic/Data/Cache.swift#Cache",
+      "kind": "uses",
+      "confidence": "confirmed"
+    },
+    {
+      "from": "Sources/Basic/Presentation/CheckoutViewModel.swift#CheckoutViewModel.warm()",
+      "to": "Sources/Basic/Data/Cache.swift#Cache.load()",
+      "kind": "calls",
+      "confidence": "confirmed"
+    },
+    {
+      "from": "Sources/Basic/Data/Cache.swift#Cache.store",
+      "to": "Sources/Basic/Data/Store.swift#Store",
+      "kind": "uses",
+      "confidence": "confirmed"
+    },
+    {
+      "from": "Sources/Basic/Data/Store.swift#Store.cache",
+      "to": "Sources/Basic/Data/Cache.swift#Cache",
+      "kind": "uses",
+      "confidence": "confirmed"
+    },
+    {
+      "from": "Sources/Basic/Presentation/CheckoutViewModel.swift#CheckoutViewModel.init(useCase:)",
+      "to": "Sources/Basic/Domain/PlaceOrderUseCase.swift#PlaceOrderUseCase",
+      "kind": "uses",
+      "confidence": "confirmed"
+    },
+    {
+      "from": "Sources/Basic/Domain/OrderRepositorying.swift#OrderRepositorying.submit(_:)",
+      "to": "Sources/Basic/Domain/Order.swift#Order",
+      "kind": "uses",
+      "confidence": "confirmed"
+    },
+    {
+      "from": "Sources/Basic/Data/OrderRepository.swift#OrderRepository.submit(_:)",
+      "to": "Sources/Basic/Domain/Order.swift#Order",
+      "kind": "uses",
+      "confidence": "confirmed"
+    },
+    {
+      "from": "Sources/Basic/Data/FakeOrderRepository.swift#FakeOrderRepository.submit(_:)",
+      "to": "Sources/Basic/Domain/Order.swift#Order",
+      "kind": "uses",
+      "confidence": "confirmed"
+    }
+  ],
+  "origins": {
+    "Sources/Basic/Domain/Order.swift#Order": "production",
+    "Sources/Basic/Domain/OrderRepositorying.swift#OrderRepositorying": "production",
+    "Sources/Basic/Domain/PlaceOrderUseCase.swift#PlaceOrderUseCase": "production",
+    "Sources/Basic/Data/OrderRepository.swift#OrderRepository": "production",
+    "Sources/Basic/Data/Cache.swift#Cache": "production",
+    "Sources/Basic/Data/Store.swift#Store": "production",
+    "Sources/Basic/Presentation/CheckoutViewModel.swift#CheckoutViewModel": "production",
+    "Sources/Basic/Data/FakeOrderRepository.swift#FakeOrderRepository": "debug",
+    "Tests/BasicTests/PlaceOrderUseCaseTests.swift#PlaceOrderUseCaseTests": "test"
+  },
+  "layers": {
+    "Sources/Basic/Presentation/CheckoutViewModel.swift": "presentation",
+    "Sources/Basic/Domain/Order.swift": "domain",
+    "Sources/Basic/Domain/OrderRepositorying.swift": "domain",
+    "Sources/Basic/Domain/PlaceOrderUseCase.swift": "domain",
+    "Sources/Basic/Data/Cache.swift": "data",
+    "Sources/Basic/Data/FakeOrderRepository.swift": "data",
+    "Sources/Basic/Data/OrderRepository.swift": "data",
+    "Sources/Basic/Data/Store.swift": "data"
+  }
+}

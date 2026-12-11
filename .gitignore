@@ -2,3 +2,5 @@ node_modules/
 .superpowers/
 .DS_Store
 dist/
+fixtures/**/.build/
+fixtures/**/.swiftpm/

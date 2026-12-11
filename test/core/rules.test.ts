@@ -65,4 +65,10 @@ describe('layerViolations', () => {
     );
     expect(layerViolations(g, cfg).map((v) => v.label)).toEqual(['✕ domain → data (rompe capas)']);
   });
+
+  it('ambiguous candidate without a layer is not a violation', () => {
+    const nodes = [node('a', 'presentation'), node('d1', 'data'), node('x', undefined)];
+    const g = mk(nodes, [edge('e', 'a', 'd1', { confidence: 'ambiguous', candidates: ['d1', 'x'] })]);
+    expect(layerViolations(g, defaultConfig())).toEqual([]);
+  });
 });

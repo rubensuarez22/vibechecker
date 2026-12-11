@@ -112,7 +112,7 @@ export function computeMetrics(
         if (!hs) groupHealthStates.set(a.id, (hs = []));
         hs.push(h);
         // nested types are already inside their outer type's range: count outermost only
-        if (n.kind === 'type' && outermostType) {
+        if (n.kind === 'type' && outermostType && ownLines.get(n.id)?.value != null) {
           groupLines.set(a.id, (groupLines.get(a.id) ?? 0) + (ownLines.get(n.id)?.value ?? 0));
         }
       }
@@ -144,7 +144,8 @@ export function computeMetrics(
     let health: HealthState;
     if (n.kind === 'group') {
       const hs = groupHealthStates.get(n.id);
-      lines = hs ? { value: groupLines.get(n.id) ?? 0, state: 'ok' } : NO_DATA();
+      const gl = groupLines.get(n.id); // set only when at least one type has a measured range
+      lines = gl === undefined ? NO_DATA() : { value: gl, state: 'ok' };
       const mc = maxComplexity.get(n.id);
       complexity = mc === undefined ? NO_DATA() : { value: mc, state: 'ok' };
       health = hs ? worst(hs) : 'no-data';

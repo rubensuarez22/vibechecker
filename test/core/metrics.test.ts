@@ -109,3 +109,19 @@ describe('thresholds', () => {
     expect(m.get('f.swift#T')!.health).toBe('ok');
   });
 });
+
+describe('group with nothing measured', () => {
+  it('does not fabricate lines (0, ok) for rangeless types or stat-less free functions', () => {
+    const nodes: GraphNode[] = [
+      { id: 'g', kind: 'group', name: 'g', parent: null, origin: 'production' },
+      { id: 'f.swift#T', kind: 'type', name: 'T', parent: 'g', file: 'f.swift', origin: 'production' },
+      { id: 'f.swift#free()', kind: 'function', name: 'free()', parent: 'g', file: 'f.swift', origin: 'production' },
+    ];
+    const graph: Graph = { nodes: new Map(nodes.map((n) => [n.id, n])), edges: new Map() };
+    const m = computeMetrics(graph, new Map(), cfg).get('g')!;
+    expect(m.lines).toEqual({ value: null, state: 'no-data' });
+    expect(m.complexity).toEqual({ value: null, state: 'no-data' });
+    expect(m.health).toBe('no-data');
+  });
+});
+

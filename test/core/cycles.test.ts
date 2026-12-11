@@ -32,6 +32,12 @@ describe('findCycles', () => {
     expect(findCycles(g)).toEqual([['A', 'B']]);
   });
 
+  it('ambiguous edges only count through `to`, not their candidates', () => {
+    const g = build(['A', 'B', 'C'], [['B', 'A']]);
+    g.edges.set('amb', { id: 'amb', from: 'A', to: 'C', kind: 'calls', confidence: 'ambiguous', candidates: ['B', 'C'], evidence: { file: 'x', line: 1 } });
+    expect(findCycles(g)).toEqual([]);
+  });
+
   it('handles a long chain without recursion limits', () => {
     const ids = Array.from({ length: 20000 }, (_, i) => `T${String(i).padStart(5, '0')}`);
     const edges: [string, string][] = ids.slice(1).map((id, i) => [ids[i]!, id]);

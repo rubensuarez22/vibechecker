@@ -40,7 +40,9 @@ function violates(config: VibeConfig, fromLayer: string, toLayer: string): boole
 
 /**
  * Layer of each endpoint comes from the node's `layer`. Ambiguous edges violate only if
- * EVERY candidate violates (a single allowed candidate means no violation). Sorted by edgeId.
+ * EVERY candidate violates (a single allowed candidate means no violation; a candidate without
+ * layer does not count as violating). `toLayer` is always the layer of `e.to`, even for ambiguous
+ * edges. Sorted by edgeId.
  */
 export function layerViolations(graph: Graph, config: VibeConfig): Violation[] {
   const out: Violation[] = [];

@@ -1,0 +1,28 @@
+--- a/src/scanner.c	2026-12-11 12:05:15
++++ b/src/scanner.c	2026-12-11 12:13:49
+@@ -128,7 +128,7 @@
+     0, // EQ_EQ,
+     0, // PLUS_THEN_WS,
+     0, // MINUS_THEN_WS,
+-    1UL << FAKE_TRY_BANG, // BANG,
++    1ULL << FAKE_TRY_BANG, // BANG,
+         0, // THROWS_KEYWORD,
+         0, // RETHROWS_KEYWORD,
+         0, // DEFAULT_KEYWORD,
+@@ -234,7 +234,7 @@
+ };
+ 
+ void *tree_sitter_swift_external_scanner_create() {
+-    return calloc(0, sizeof(struct ScannerState));
++    return calloc(1, sizeof(struct ScannerState));
+ }
+ 
+ void tree_sitter_swift_external_scanner_destroy(void *payload) {
+@@ -262,6 +262,7 @@
+     unsigned length
+ ) {
+     if (length < 4) {
++        ((struct ScannerState *)payload)->ongoing_raw_str_hash_count = 0;
+         return;
+     }
+ 

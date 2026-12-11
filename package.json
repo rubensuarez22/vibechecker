@@ -2,6 +2,7 @@
   "name": "vibechecker",
   "version": "0.1.0",
   "description": "Mapa vivo de código para supervisar código escrito por IA",
+  "license": "MIT",
   "type": "module",
   "bin": {
     "vibechecker": "dist/cli.js"

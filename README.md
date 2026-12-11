@@ -67,4 +67,4 @@ Uncle Bob's [uml-viewer](https://github.com/unclebob/uml-viewer) is a module dia
 
 ## License
 
-Not chosen yet.
+MIT — see [LICENSE](LICENSE).

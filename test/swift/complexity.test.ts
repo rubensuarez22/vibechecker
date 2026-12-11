@@ -59,3 +59,19 @@ describe('functionStats', () => {
     expect(s).toEqual([{ qualified: 'A.init(x:)', lines: 1, complexity: 2 }]);
   });
 });
+
+describe('functionStats en árboles muy profundos (recorrido iterativo)', () => {
+  it('5000 if anidados: complejidad 5001, sin desbordar la pila', () => {
+    const src = 'func f(x: Bool) {\n' + 'if x {\n'.repeat(5000) + '}\n'.repeat(5000) + '}\n';
+    expect(stats(src)).toEqual([{ qualified: 'f(x:)', lines: 10002, complexity: 5001 }]);
+  });
+
+  it('5000 llamadas encadenadas y funciones anidadas en orden', () => {
+    const src = 'struct A {\n  func f() {\n    v' + '.m()'.repeat(5000) + '\n    func g() { if a {} }\n    func h() {}\n  }\n}\n';
+    expect(stats(src)).toEqual([
+      { qualified: 'A.f()', lines: 5, complexity: 1 },
+      { qualified: 'A.f().g()', lines: 1, complexity: 2 },
+      { qualified: 'A.f().h()', lines: 1, complexity: 1 },
+    ]);
+  });
+});

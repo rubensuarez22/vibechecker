@@ -77,4 +77,16 @@ describe('extractDecls', () => {
     expect(names).toEqual(['P', 'View', 'Foo', 'Bar', undefined, 'Baz']);
     expect(typeNameOf(undefined)).toBeUndefined();
   });
+
+  it('inherits conserva el nombre calificado completo (sin genéricos)', () => {
+    const d = decls('class A: Foundation.X, UIKit.UIView, P, Base<Int> {}\n');
+    expect(d[0]!.inherits).toEqual(['Foundation.X', 'UIKit.UIView', 'P', 'Base']);
+  });
+
+  it('declEntries iterativo: 5000 bloques ERROR/tipos anidados no desbordan la pila', () => {
+    const src = 'struct A {\n' + 'struct B {\n'.repeat(5000) + '}\n'.repeat(5000) + '}\n';
+    const d = decls(src);
+    expect(d).toHaveLength(5001);
+    expect(d[5000]!.qualified.split('.')).toHaveLength(5001);
+  });
 });

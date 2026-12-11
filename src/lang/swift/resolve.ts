@@ -196,7 +196,7 @@ export function resolve(
   const supersOf = (t: NodeId): NodeId[] => {
     let s = supers.get(t);
     if (!s) {
-      s = (inherits.get(t) ?? []).flatMap((name) => (typesByName.get(name) ?? []).map((x) => x.id));
+      s = (inherits.get(t) ?? []).flatMap((name) => typesNamed(name).map((x) => x.id));
       supers.set(t, s);
     }
     return s;
@@ -255,7 +255,7 @@ export function resolve(
       const from = d.symbolKind === 'extension' ? extFrom.get(`${f}\0${d.qualified}`) : nodeId(f, d.qualified);
       if (from === undefined) continue;
       for (const name of d.inherits) {
-        const ids = (typesByName.get(name) ?? []).map((t) => t.id).filter((t) => t !== from).sort();
+        const ids = typesNamed(name).map((t) => t.id).filter((t) => t !== from).sort();
         if (ids.length === 0) continue;
         const kind: EdgeKind = nodes.get(ids[0]!)!.symbolKind === 'protocol' ? 'implements' : 'inherits';
         add(from, ids, kind, f, d.nameLine);

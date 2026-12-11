@@ -453,3 +453,23 @@ describe('fix round 1: nombres con punto y orden de nodos', () => {
     for (const [i, n] of nodes.entries()) if (n.parent !== null) expect(index.get(n.parent)!).toBeLessThan(i);
   });
 });
+
+describe('supertipos calificados', () => {
+  it('class A: Foundation.X no hereda del X del proyecto; class A: Outer.Inner sí', () => {
+    const { edges } = graphOf({
+      'X.swift': 'class X {}\n',
+      'Outer.swift': 'struct Outer {\n  class Inner {}\n}\n',
+      'A.swift': 'class A: Foundation.X {}\nclass B: Outer.Inner {}\n',
+    });
+    expect(shape(edges)).toEqual([{ from: 'A.swift#B', to: 'Outer.swift#Outer.Inner', kind: 'inherits', confidence: 'probable' }]);
+  });
+
+  it('el miembro no se busca en un supertipo externo con el mismo último nombre', () => {
+    const calls = graphOf({
+      'X.swift': 'class X {\n  func ping() {}\n}\n',
+      'A.swift': 'class A: Foundation.X {}\nstruct U {\n  func f(a: A) { a.ping() }\n}\n',
+    }).edges.filter((e) => e.kind === 'calls');
+    expect(calls).toEqual([]);
+  });
+});
+

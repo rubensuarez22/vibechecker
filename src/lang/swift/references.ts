@@ -45,26 +45,31 @@ function dottedName(userType: SyntaxNode): string | undefined {
  * `[Foo]` -> `Array`; `[K: V]` -> `Dictionary`; funciones/tuplas -> su texto (nunca es un tipo del proyecto).
  */
 export function receiverTypeOf(node: SyntaxNode | null | undefined): string | undefined {
-  if (!node) return undefined;
-  if (UNWRAP_TYPES.has(node.type)) {
-    return receiverTypeOf(node.namedChildren.find((c) => c.type !== 'comment' && c.type !== 'modifiers'));
-  }
-  if (node.type === 'array_type') return 'Array';
-  if (node.type === 'dictionary_type') return 'Dictionary';
-  if (node.type === 'user_type') return dottedName(node);
-  if (node.type === 'type_identifier') return node.text;
-  return node.text;
+  let n = node;
+  while (n && UNWRAP_TYPES.has(n.type)) n = n.namedChildren.find((c) => c.type !== 'comment' && c.type !== 'modifiers');
+  if (!n) return undefined;
+  if (n.type === 'array_type') return 'Array';
+  if (n.type === 'dictionary_type') return 'Dictionary';
+  if (n.type === 'user_type') return dottedName(n);
+  return n.text; // type_identifier, o funciones/tuplas (nunca un tipo del proyecto)
 }
 
 /** Ruta de tipo en una expresión: `Foo` o `Outer.Inner` (solo identificadores en mayúscula). */
 function typePath(e: SyntaxNode | null | undefined): string | undefined {
-  if (!e) return undefined;
-  if (e.type === 'simple_identifier') return isUpper(e.text) ? e.text : undefined;
-  if (e.type !== 'navigation_expression') return undefined;
-  const m = e.childForFieldName('suffix')?.childForFieldName('suffix');
-  if (!m || !isUpper(m.text)) return undefined;
-  const head = typePath(e.childForFieldName('target'));
-  return head ? `${head}.${m.text}` : undefined;
+  const parts: string[] = [];
+  for (let n = e; n;) {
+    if (n.type === 'simple_identifier') {
+      if (!isUpper(n.text)) return undefined;
+      parts.push(n.text);
+      return parts.reverse().join('.');
+    }
+    if (n.type !== 'navigation_expression') return undefined;
+    const m = n.childForFieldName('suffix')?.childForFieldName('suffix');
+    if (!m || !isUpper(m.text)) return undefined;
+    parts.push(m.text);
+    n = n.childForFieldName('target');
+  }
+  return undefined;
 }
 
 function unwrapExpr(expr: SyntaxNode): SyntaxNode | undefined {
@@ -88,9 +93,17 @@ function inferredTypeOf(expr: SyntaxNode, generics: ReadonlySet<string>): string
 }
 
 function patternNames(pattern: SyntaxNode): string[] {
-  const bound = pattern.childForFieldName('bound_identifier');
-  if (bound) return [bound.text];
-  return pattern.namedChildren.flatMap((c) => (c.type === 'pattern' ? patternNames(c) : c.type === 'simple_identifier' ? [c.text] : []));
+  const out: string[] = [];
+  const stack = [pattern];
+  while (stack.length > 0) {
+    const p = stack.pop()!;
+    if (p.type === 'simple_identifier') { out.push(p.text); continue; }
+    const bound = p.childForFieldName('bound_identifier');
+    if (bound) { out.push(bound.text); continue; }
+    const kids = p.namedChildren.filter((c) => c.type === 'pattern' || c.type === 'simple_identifier');
+    for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]!);
+  }
+  return out;
 }
 
 /** Nombres que declara una property_declaration con su tipo (anotado o inferido de `T(…)`). */

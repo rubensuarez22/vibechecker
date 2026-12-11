@@ -12,14 +12,20 @@ const BRANCH_NODES = new Set([
 
 const isFunction = (n: SyntaxNode): boolean => n.type === 'function_declaration' || n.type === 'init_declaration';
 
-/** Cuenta puntos de decisión en el cuerpo; las funciones anidadas se miden aparte. */
-function countBranches(node: SyntaxNode, nested: SyntaxNode[]): number {
+/**
+ * Cuenta puntos de decisión en el cuerpo; las funciones anidadas se miden aparte.
+ * Recorrido iterativo en preorden (pila explícita): no desborda con anidamientos profundos.
+ */
+function countBranches(body: SyntaxNode, nested: SyntaxNode[]): number {
   let n = 0;
-  for (const c of node.namedChildren) {
+  const stack: SyntaxNode[] = [...body.namedChildren].reverse();
+  while (stack.length > 0) {
+    const c = stack.pop()!;
     if (isFunction(c)) { nested.push(c); continue; }
     if (BRANCH_NODES.has(c.type)) n++;
     else if (c.type === 'switch_entry' && !c.namedChildren.some((k) => k.type === 'default_keyword')) n++;
-    n += countBranches(c, nested);
+    const kids = c.namedChildren;
+    for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]!);
   }
   return n;
 }
@@ -28,13 +34,18 @@ function countBranches(node: SyntaxNode, nested: SyntaxNode[]): number {
 export function functionStats(tree: Parser.Tree): FunctionStats[] {
   const out: FunctionStats[] = [];
 
-  const measure = (fn: SyntaxNode, qualified: string): void => {
-    const body = fn.childForFieldName('body');
-    if (!body) return;
-    const nested: SyntaxNode[] = [];
-    const complexity = 1 + countBranches(body, nested);
-    out.push({ qualified, lines: fn.endPosition.row - fn.startPosition.row + 1, complexity });
-    for (const f of nested) measure(f, `${qualified}.${signatureOf(f)}`);
+  // Cada función, y después sus anidadas en orden (preorden), sin recursión.
+  const measure = (root: SyntaxNode, rootQualified: string): void => {
+    const work: { fn: SyntaxNode; qualified: string }[] = [{ fn: root, qualified: rootQualified }];
+    while (work.length > 0) {
+      const { fn, qualified } = work.pop()!;
+      const body = fn.childForFieldName('body');
+      if (!body) continue;
+      const nested: SyntaxNode[] = [];
+      const complexity = 1 + countBranches(body, nested);
+      out.push({ qualified, lines: fn.endPosition.row - fn.startPosition.row + 1, complexity });
+      for (let i = nested.length - 1; i >= 0; i--) work.push({ fn: nested[i]!, qualified: `${qualified}.${signatureOf(nested[i]!)}` });
+    }
   };
 
   for (const { decl, node } of declEntries(tree.rootNode)) {

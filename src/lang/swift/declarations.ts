@@ -14,18 +14,17 @@ const WRAPPER_TYPES = new Set(['optional_type', 'array_type', 'opaque_type', 'ex
  * `Foo.Bar<X>` -> `Bar`. Devuelve undefined para tuplas, funciones o diccionarios.
  */
 export function typeNameOf(node: SyntaxNode | null | undefined): string | undefined {
-  if (!node) return undefined;
-  if (node.type === 'type_annotation') {
-    return typeNameOf(node.namedChildren.find((c) => c.type !== 'comment'));
+  let n = node;
+  while (n && (n.type === 'type_annotation' || WRAPPER_TYPES.has(n.type))) {
+    n = n.type === 'type_annotation'
+      ? n.namedChildren.find((c) => c.type !== 'comment')
+      : n.namedChildren.find((c) => c.type !== 'comment' && c.type !== 'modifiers');
   }
-  if (node.type === 'user_type' || node.type === 'type_identifier') {
-    if (node.type === 'type_identifier') return node.text;
-    const ids = node.namedChildren.filter((c) => c.type === 'type_identifier');
+  if (!n) return undefined;
+  if (n.type === 'type_identifier') return n.text;
+  if (n.type === 'user_type') {
+    const ids = n.namedChildren.filter((c) => c.type === 'type_identifier');
     return ids.length ? ids[ids.length - 1]!.text : undefined;
-  }
-  if (WRAPPER_TYPES.has(node.type)) {
-    const inner = node.namedChildren.find((c) => c.type !== 'comment' && c.type !== 'modifiers');
-    return typeNameOf(inner);
   }
   return undefined;
 }
@@ -54,7 +53,9 @@ function inheritsOf(node: SyntaxNode): string[] {
   const out: string[] = [];
   for (const c of node.namedChildren) {
     if (c.type !== 'inheritance_specifier') continue;
-    const t = typeNameOf(c.childForFieldName('inherits_from'));
+    // nombre completo con puntos (`Foundation.X`): resolve no lo confunde con un `X` del proyecto
+    const from = c.childForFieldName('inherits_from');
+    const t = from?.type === 'user_type' ? dottedTypeName(from) : typeNameOf(from);
     if (t) out.push(t);
   }
   return out;
@@ -67,9 +68,17 @@ const TYPE_KINDS: Record<string, SymbolKind> = {
 const MEMBER_CONTAINERS = new Set(['class_body', 'enum_class_body', 'protocol_body', 'ERROR']);
 
 function propertyNames(pattern: SyntaxNode): string[] {
-  const bound = pattern.childForFieldName('bound_identifier');
-  if (bound) return [bound.text];
-  return pattern.namedChildren.flatMap((c) => (c.type === 'pattern' ? propertyNames(c) : c.type === 'simple_identifier' ? [c.text] : []));
+  const out: string[] = [];
+  const stack = [pattern];
+  while (stack.length > 0) {
+    const p = stack.pop()!;
+    if (p.type === 'simple_identifier') { out.push(p.text); continue; }
+    const bound = p.childForFieldName('bound_identifier');
+    if (bound) { out.push(bound.text); continue; }
+    const kids = p.namedChildren.filter((c) => c.type === 'pattern' || c.type === 'simple_identifier');
+    for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]!);
+  }
+  return out;
 }
 
 /** Recorre el árbol y devuelve declaraciones con su nodo, en orden de aparición. */
@@ -92,8 +101,11 @@ export function declEntries(root: SyntaxNode): DeclEntry[] {
     return decl;
   };
 
+  // Recorrido iterativo en preorden (pila explícita): no desborda con anidamientos profundos.
+  const stack: { node: SyntaxNode; parent: string | null }[] = [];
   const visitMembers = (container: SyntaxNode, parentQualified: string | null): void => {
-    for (const c of container.namedChildren) visit(c, parentQualified);
+    const kids = container.namedChildren;
+    for (let i = kids.length - 1; i >= 0; i--) stack.push({ node: kids[i]!, parent: parentQualified });
   };
 
   const visit = (node: SyntaxNode, parent: string | null): void => {
@@ -156,6 +168,10 @@ export function declEntries(root: SyntaxNode): DeclEntry[] {
   };
 
   visitMembers(root, null);
+  while (stack.length > 0) {
+    const { node, parent } = stack.pop()!;
+    visit(node, parent);
+  }
   return out;
 }
 

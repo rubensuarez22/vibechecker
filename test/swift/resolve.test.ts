@@ -5,6 +5,9 @@ import { describe, it, expect, beforeAll, vi } from 'vitest';
 import type { FastAnalyzer, FileFacts, ResolveContext } from '../../src/lang/analyzer.js';
 import type { GraphEdge, GraphNode } from '../../src/model/graph.js';
 import { loadSwiftFast } from '../../src/lang/swift/index.js';
+import { loadSwiftParser } from '../../src/lang/treeSitter.js';
+import { extractDecls } from '../../src/lang/swift/declarations.js';
+import { extractRefs } from '../../src/lang/swift/references.js';
 
 const BASIC = fileURLToPath(new URL('../../fixtures/swift/Basic/', import.meta.url));
 
@@ -178,7 +181,7 @@ describe('swiftFast.analyzeFile', () => {
       'A.f(x:_:)|member-call|make||Factory|11',
       'A.f(x:_:)|construct|Gen|||12',
       'A.f(x:_:)|type|Arg|||12',
-      'A.f(x:_:)|member-call|make||Inner|13',
+      'A.f(x:_:)|member-call|make||Outer.Inner|13',
     ]);
   });
 
@@ -291,16 +294,19 @@ describe('resolve: reglas', () => {
     })).toEqual(shape([{ from: 'A.swift#A.f()', to: 'Repo.swift#Repo', kind: 'creates', confidence: 'probable' }]));
   });
 
-  it('una arista probable gana a una ambigua con el mismo id', () => {
+  it('aristas con el mismo id y alguna ambigua: se unen los candidatos, gana la primera evidencia', () => {
     const { edges } = graphOf({
       'Cache.swift': 'final class Cache {\n  func load() {}\n}\n',
       'Store.swift': 'final class Store {\n  func load() {}\n}\n',
-      'A.swift': 'struct A {\n  func f(c: Cache, xs: [Int]) {\n    xs.forEach { $0.load() }\n    c.load()\n  }\n}\n',
+      'A.swift': 'struct A {\n  func f(c: Cache, xs: [Int]) {\n    c.load()\n    xs.forEach { $0.load() }\n  }\n}\n',
     });
-    const call = edges.find((e) => e.kind === 'calls')!;
-    expect(call).toMatchObject({ to: 'Cache.swift#Cache.load()', confidence: 'probable' });
-    expect(call.candidates).toBeUndefined();
-    expect(edges.filter((e) => e.kind === 'calls')).toHaveLength(1);
+    const calls = edges.filter((e) => e.kind === 'calls');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      to: 'Cache.swift#Cache.load()', confidence: 'ambiguous',
+      candidates: ['Cache.swift#Cache.load()', 'Store.swift#Store.load()'],
+      evidence: { file: 'A.swift', line: 3 },
+    });
   });
 
   it('origen de los grupos: production si algún descendiente lo es', () => {
@@ -318,5 +324,132 @@ describe('resolve: reglas', () => {
   it('nodos sin grupos ni raíz cuelgan de null', () => {
     const n: GraphNode = graphOf({ 'Main.swift': 'func main() {}\n' }).byId.get('Main.swift#main()')!;
     expect(n.parent).toBeNull();
+  });
+});
+
+describe('fix round 1: parser acotado y árboles profundos', () => {
+  const HANG = 'func f() {\n  r.save(id: 1) { _';
+  const DEEP = 'struct A: P, Q<B> {\n  let b: B\n  var g: Box<Item>?\n  init(x: Int) { self.init(y: x) }\n  func f(x y: Repo, _ z: [Elem]) -> Ret where Ret: Foo {\n    let r = Repo()\n    r.save(id: 1) { _ in }\n    $0.go()\n  }\n}\n'.slice(0, 183);
+
+  it('clausura final a medio escribir que cuelga el parser: parseError y listas vacías en ~1 s', () => {
+    const t0 = performance.now();
+    const f = fast.analyzeFile('A.swift', HANG);
+    expect(performance.now() - t0).toBeLessThan(2500);
+    expect(f).toEqual({ file: 'A.swift', decls: [], refs: [], stats: [], imports: [], debugRanges: [], parseError: true });
+    // el parser sigue sirviendo después
+    expect(fast.analyzeFile('B.swift', 'struct B {}\n').decls.map((d) => d.qualified)).toEqual(['B']);
+  }, 10_000);
+
+  it('árbol patológicamente profundo: analyzeFile no lanza', () => {
+    expect(() => fast.analyzeFile('A.swift', DEEP)).not.toThrow();
+  });
+
+  it('extractRefs es iterativo: 5000 llamadas encadenadas y 5000 clausuras anidadas', async () => {
+    const parser = await loadSwiftParser();
+    const chain = 'struct A {\n  func f() {\n    v' + '.m()'.repeat(5000) + '\n  }\n}\n';
+    let tree = parser.parse(chain);
+    const refs = extractRefs(tree, extractDecls(tree, chain));
+    tree.delete();
+    expect(refs).toHaveLength(5000);
+    expect(refs.every((r) => r.kind === 'member-call' && r.name === 'm' && r.fromQualified === 'A.f()')).toBe(true);
+    const nested = 'struct A {\n  func f() {\n' + '{ '.repeat(5000) + 'x.y()' + ' }'.repeat(5000) + '\n  }\n}\n';
+    tree = parser.parse(nested);
+    const deep = extractRefs(tree, extractDecls(tree, nested));
+    tree.delete();
+    expect(deep.map((r) => `${r.fromQualified}|${r.name}`)).toEqual(['A.f()|y']);
+  });
+});
+
+describe('fix round 1: receptores con ámbito', () => {
+  const edgesOf = (sources: Record<string, string>) => shape(graphOf(sources).edges.filter((e) => e.kind === 'calls'));
+  const lib = {
+    'Repo.swift': 'final class Repo {\n  func save() {}\n}\n',
+    'Other.swift': 'final class Other {\n  func save() {}\n}\n',
+  };
+  const amb = (from: string) => ({
+    from, to: 'Other.swift#Other.save()', kind: 'calls', confidence: 'ambiguous',
+    candidates: ['Other.swift#Other.save()', 'Repo.swift#Repo.save()'],
+  });
+  const call = (from: string, to: string) => ({ from, to, kind: 'calls', confidence: 'probable' });
+
+  it('variable de for-in sin tipo tapa a la propiedad: receptor desconocido', () => {
+    expect(edgesOf({ ...lib, 'A.swift': 'struct A {\n  let repo: Repo\n  func f(others: [Other]) {\n    for repo in others { repo.save() }\n  }\n}\n' }))
+      .toEqual([amb('A.swift#A.f(others:)')]);
+  });
+
+  it('parámetro de clausura: desconocido sin tipo, conocido con tipo', () => {
+    expect(edgesOf({ ...lib, 'A.swift': 'struct A {\n  let repo: Repo\n  func f(others: [Other]) {\n    others.forEach { repo in repo.save() }\n  }\n}\n' }))
+      .toEqual([amb('A.swift#A.f(others:)')]);
+    expect(edgesOf({ ...lib, 'A.swift': 'struct A {\n  let repo: Repo\n  func f(others: [Other]) {\n    others.forEach { (repo: Other) in repo.save() }\n  }\n}\n' }))
+      .toEqual([call('A.swift#A.f(others:)', 'Other.swift#Other.save()')]);
+  });
+
+  it('case let y catch ligan nombres desconocidos', () => {
+    expect(edgesOf({ ...lib, 'A.swift': 'struct A {\n  let repo: Repo\n  func f(v: E) {\n    switch v {\n    case let .k(repo): repo.save()\n    default: break\n    }\n  }\n}\n' }))
+      .toEqual([amb('A.swift#A.f(v:)')]);
+    expect(edgesOf({ ...lib, 'A.swift': 'struct A {\n  let repo: Repo\n  func f() {\n    do { try g() } catch let repo { repo.save() }\n  }\n}\n' }))
+      .toEqual([amb('A.swift#A.f()')]);
+  });
+
+  it('los parámetros de una función anidada no se filtran a la exterior', () => {
+    expect(edgesOf({ ...lib, 'A.swift': 'struct A {\n  func f(r: Repo) {\n    func inner(r: Other) {}\n    r.save()\n  }\n}\n' }))
+      .toEqual([call('A.swift#A.f(r:)', 'Repo.swift#Repo.save()')]);
+  });
+
+  it('un let dentro de un bloque no se filtra fuera del bloque', () => {
+    expect(edgesOf({ ...lib, 'A.swift': 'struct A {\n  func f(r: Other) {\n    if true { let r = Repo() }\n    r.save()\n  }\n}\n' }))
+      .toEqual([call('A.swift#A.f(r:)', 'Other.swift#Other.save()')]);
+  });
+
+  it('guard let x = x e if let conservan el tipo; x!.m() también', () => {
+    expect(edgesOf({ ...lib, 'A.swift': 'struct A {\n  let repo: Repo?\n  func f() {\n    guard let repo = repo else { return }\n    repo.save()\n  }\n}\n' }))
+      .toEqual([call('A.swift#A.f()', 'Repo.swift#Repo.save()')]);
+    expect(edgesOf({ ...lib, 'A.swift': 'struct A {\n  let repo: Repo?\n  func f() {\n    if let r = repo { r.save() }\n  }\n}\n' }))
+      .toEqual([call('A.swift#A.f()', 'Repo.swift#Repo.save()')]);
+    expect(edgesOf({ ...lib, 'A.swift': 'struct A {\n  let repo: Repo?\n  func f() {\n    repo!.save()\n  }\n}\n' }))
+      .toEqual([call('A.swift#A.f()', 'Repo.swift#Repo.save()')]);
+  });
+
+  it('T() con T parámetro genérico no crea nada', () => {
+    expect(shape(graphOf({ 'T.swift': 'struct T {}\n', 'A.swift': 'struct A {\n  func f<T: P>() -> T {\n    T()\n  }\n}\n' }).edges)).toEqual([]);
+  });
+});
+
+describe('fix round 1: nombres con punto y orden de nodos', () => {
+  it('extensión de un tipo externo con punto no cae en el tipo del proyecto con el mismo último segmento', () => {
+    const { edges, byId } = graphOf({
+      'Model/Configuration.swift': 'struct Configuration {}\nprotocol Themed {}\n',
+      'UI/Button+Style.swift': 'import UIKit\nextension UIButton.Configuration: Themed {\n  static func primary() -> Int { 0 }\n}\n',
+    });
+    expect(byId.get('UI/Button+Style.swift#UIButton.Configuration.primary()')!.parent).toBe('group:UI');
+    expect(shape(edges)).toEqual([]);
+  });
+
+  it('referencia de tipo calificada externa no resuelve al tipo del proyecto', () => {
+    expect(shape(graphOf({ 'Data.swift': 'struct Data {}\n', 'U.swift': 'struct U {\n  let d: Foundation.Data\n}\n' }).edges)).toEqual([]);
+  });
+
+  it('nombres con punto del proyecto sí resuelven (Outer.Inner)', () => {
+    const { edges, byId } = graphOf({
+      'Outer.swift': 'struct Outer {\n  struct Inner {\n    static func make() {}\n  }\n}\n',
+      'Ext.swift': 'extension Outer.Inner {\n  func z() {}\n}\n',
+      'U.swift': 'struct U {\n  let i: Outer.Inner\n  func f() {\n    _ = Outer.Inner()\n    Outer.Inner.make()\n  }\n}\n',
+    });
+    expect(byId.get('Ext.swift#Outer.Inner.z()')!.parent).toBe('Outer.swift#Outer.Inner');
+    expect(shape(edges)).toEqual(shape([
+      { from: 'U.swift#U.i', to: 'Outer.swift#Outer.Inner', kind: 'uses', confidence: 'probable' },
+      { from: 'U.swift#U.f()', to: 'Outer.swift#Outer.Inner', kind: 'creates', confidence: 'probable' },
+      { from: 'U.swift#U.f()', to: 'Outer.swift#Outer.Inner.make()', kind: 'calls', confidence: 'probable' },
+    ]));
+  });
+
+  it('cada padre aparece antes que sus hijos en nodes', () => {
+    const { nodes } = graphOf({
+      'A/Ext.swift': 'extension Outer {\n  struct Nested {\n    func z() {}\n  }\n}\n',
+      'Z/Deep/Outer.swift': 'struct Outer {\n  struct Inner {\n    func y() {}\n  }\n}\n',
+    });
+    expect(nodes.find((n) => n.id === 'A/Ext.swift#Outer.Nested')!.parent).toBe('Z/Deep/Outer.swift#Outer');
+    const index = new Map(nodes.map((n, i) => [n.id, i]));
+    for (const [i, n] of nodes.entries()) if (n.parent !== null) expect(index.get(n.parent)!).toBeLessThan(i);
   });
 });

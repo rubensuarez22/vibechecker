@@ -5,7 +5,7 @@ import type {
 import { edgeId, groupId, nodeId } from '../../model/ids.js';
 import { TRAILING_LABEL } from './references.js';
 
-interface TypeInfo { id: NodeId; symbolKind: SymbolKind }
+interface TypeInfo { id: NodeId; qualified: string; symbolKind: SymbolKind }
 interface Fn { id: NodeId; labels: string[] }
 
 /** `execute(items:)` -> { base: 'execute', labels: ['items'] }. */
@@ -20,8 +20,6 @@ const labelsMatch = (ref: readonly string[], fn: readonly string[]): boolean =>
 
 const inside = (r: SourceRange, ranges: readonly SourceRange[]): boolean =>
   ranges.some((d) => d.startLine <= r.startLine && r.endLine <= d.endLine);
-
-const lastSegment = (q: string): string => q.slice(q.lastIndexOf('.') + 1);
 
 function push<K, V>(m: Map<K, V[]>, k: K, v: V): void {
   const list = m.get(k);
@@ -96,13 +94,24 @@ export function resolve(
       if (!nodes.has(id)) {
         nodes.set(id, mkNode(fi, d, null));
         typeDecls.push([f, d]);
-        const t = { id, symbolKind: d.symbolKind };
+        const t = { id, qualified: d.qualified, symbolKind: d.symbolKind };
         push(typesByName, d.name, t);
         push(typesByQualified, d.qualified, t);
       }
       for (const name of d.inherits) push(inherits, id, name);
     }
   }
+
+  /**
+   * Tipos del proyecto con ese nombre. Sin punto: por nombre simple. Con punto (`A.B`): solo los
+   * cuyo nombre completo es `A.B` o termina en `.A.B`; `UIButton.Configuration` o `Foundation.Data`
+   * no caen en un `Configuration`/`Data` del proyecto.
+   */
+  const typesNamed = (name: string): TypeInfo[] => {
+    const dot = name.lastIndexOf('.');
+    if (dot < 0) return typesByName.get(name) ?? [];
+    return (typesByName.get(name.slice(dot + 1)) ?? []).filter((t) => t.qualified === name || t.qualified.endsWith(`.${name}`));
+  };
 
   const isType = (id: NodeId): boolean => nodes.get(id)?.kind === 'type';
   /** Nodo del tipo extendido: el del mismo archivo, o el único del proyecto con ese nombre. */
@@ -111,8 +120,8 @@ export function resolve(
     if (isType(local)) return local;
     const byQ = typesByQualified.get(q);
     if (byQ) return byQ.length === 1 ? byQ[0]!.id : null;
-    const byName = typesByName.get(lastSegment(q));
-    return byName?.length === 1 ? byName[0]!.id : null;
+    const byName = typesNamed(q);
+    return byName.length === 1 ? byName[0]!.id : null;
   };
   /** Dueño de un miembro: el nodo del tipo si se conoce; si no, `ext:<tipo extendido>`. */
   const ownerKey = (f: string, parentQ: string | null): string | null =>
@@ -163,7 +172,13 @@ export function resolve(
     const id = edgeId(from, to, kind);
     const ambiguous = uniq.length > 1;
     const prev = edges.get(id);
-    if (prev && (prev.confidence !== 'ambiguous' || ambiguous)) return; // la primera evidencia gana
+    if (prev) {
+      // mismo id: si alguna es ambigua, se unen los candidatos; la primera evidencia se queda
+      if (prev.confidence !== 'ambiguous' && !ambiguous) return;
+      const merged = [...new Set([...(prev.candidates ?? [prev.to]), ...uniq])].sort();
+      if (merged.length > 1) { prev.confidence = 'ambiguous'; prev.candidates = merged; }
+      return;
+    }
     edges.set(id, {
       id, from, to, kind,
       confidence: ambiguous ? 'ambiguous' : 'probable',
@@ -206,7 +221,7 @@ export function resolve(
 
   const resolveRef = (from: NodeId, r: RawRef, file: string): void => {
     if (r.kind === 'type' || r.kind === 'construct') {
-      const ids = (typesByName.get(r.name) ?? []).map((t) => t.id);
+      const ids = typesNamed(r.name).map((t) => t.id);
       if (ids.some((t) => selfOrAncestor(t, from))) return;
       add(from, ids, r.kind === 'type' ? 'uses' : 'creates', file, r.line);
       return;
@@ -217,8 +232,7 @@ export function resolve(
       if (r.receiver === undefined) {
         cands = (methodsByBase.get(r.name) ?? []).filter((fn) => labelsMatch(labels, fn.labels)).map((fn) => fn.id);
       } else {
-        const types = typesByName.get(r.receiver);
-        cands = types ? types.flatMap((t) => memberOf(t.id, r.name, labels)) : [];
+        cands = typesNamed(r.receiver).flatMap((t) => memberOf(t.id, r.name, labels));
         if (cands.length === 0) cands = memberOf(`ext:${r.receiver}`, r.name, labels);
       }
     } else {
@@ -279,7 +293,20 @@ export function resolve(
     nodes.get(g)!.origin = origin;
   }
 
-  // grupos primero: cada padre aparece antes que sus hijos
-  const all_ = [...nodes.values()];
-  return { nodes: [...all_.filter((n) => n.kind === 'group'), ...all_.filter((n) => n.kind !== 'group')], edges: [...edges.values()] };
+  // cada padre aparece antes que sus hijos: orden estable por profundidad
+  const depth = new Map<NodeId, number>();
+  const depthOf = (id: NodeId): number => {
+    const chain: NodeId[] = [];
+    let d = 0;
+    for (let p: NodeId | null = id; p !== null; p = nodes.get(p)?.parent ?? null) {
+      const known = depth.get(p);
+      if (known !== undefined) { d = known + 1; break; }
+      chain.push(p);
+    }
+    for (let i = chain.length - 1; i >= 0; i--) depth.set(chain[i]!, d++);
+    return depth.get(id)!;
+  };
+  const ordered = [...nodes.values()].map((n, i) => ({ n, i, d: depthOf(n.id) }));
+  ordered.sort((a, b) => a.d - b.d || a.i - b.i);
+  return { nodes: ordered.map((x) => x.n), edges: [...edges.values()] };
 }

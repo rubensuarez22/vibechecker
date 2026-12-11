@@ -9,6 +9,8 @@ import { resolve } from './resolve.js';
 
 /** Archivos más grandes (en bytes UTF-8) se omiten sin parsear: `skipped: 'too-large'`. */
 export const MAX_FILE_BYTES = 1_000_000;
+/** Tope por archivo para el parser (µs); si se agota, el archivo queda con parseError. */
+export const PARSE_TIMEOUT_MICROS = 1_000_000;
 
 let parser: Parser | undefined;
 
@@ -34,8 +36,13 @@ export const swiftFast: FastAnalyzer = {
     if (Buffer.byteLength(source, 'utf8') > MAX_FILE_BYTES) {
       return { file: relFile, decls: [], refs: [], stats: [], imports: [], debugRanges: [], parseError: false, skipped: 'too-large' };
     }
-    const tree = parser.parse(source);
+    const failed: FileFacts = { file: relFile, decls: [], refs: [], stats: [], imports: [], debugRanges: [], parseError: true };
+    let tree: Parser.Tree | undefined;
     try {
+      // Tope de tiempo: ciertos textos a medio escribir dejan a la gramática sin terminar.
+      parser.setTimeoutMicros(PARSE_TIMEOUT_MICROS);
+      tree = parser.parse(source) ?? undefined;
+      if (!tree) { parser.reset(); return failed; }
       const decls = extractDecls(tree, source);
       return {
         file: relFile,
@@ -46,8 +53,13 @@ export const swiftFast: FastAnalyzer = {
         debugRanges: debugRanges(source),
         parseError: tree.rootNode.hasError,
       };
+    } catch {
+      // Tiempo agotado o árbol que un extractor no puede recorrer: el llamador conserva los
+      // últimos hechos buenos del archivo cuando ve parseError.
+      parser.reset();
+      return failed;
     } finally {
-      tree.delete(); // memoria wasm
+      tree?.delete(); // memoria wasm
     }
   },
 

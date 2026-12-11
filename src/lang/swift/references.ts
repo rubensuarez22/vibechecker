@@ -10,16 +10,22 @@ export const TRAILING_LABEL = '*';
 /** Tipo conocido de un nombre (parámetro, local o propiedad); undefined = desconocido/inferido. */
 type Bindings = Map<string, string | undefined>;
 
+/** Un bloque léxico: sus nombres y el bloque que lo contiene. */
+interface Block { vars: Bindings; parent: Block | null }
+
 interface Scope {
   /** qualified del decl más interno (null = fuera de cualquier decl: se ignora). */
   from: string | null;
   /** qualified del tipo o extensión que encierra (para `self.x` y propiedades). */
   owner: string | null;
-  /** parámetros y locales de la función en curso (plano, sin bloques). */
-  locals: Bindings | null;
+  /** bloque léxico en curso (parámetros, locales, variables de for/clausura/case); null = fuera de funciones. */
+  locals: Block | null;
   /** nombres de parámetros genéricos visibles (no son tipos del proyecto). */
   generics: ReadonlySet<string>;
 }
+
+/** Tarea del recorrido iterativo: visitar un nodo o ejecutar una acción posterior. */
+type Task = { n: SyntaxNode; s: Scope } | (() => void);
 
 const PROPERTY_NODES = new Set(['property_declaration', 'protocol_property_declaration']);
 const UNWRAP_TYPES = new Set(['type_annotation', 'optional_type', 'existential_type', 'opaque_type', 'parenthesized_type']);
@@ -28,9 +34,15 @@ const UNWRAP_EXPRS = new Set(['try_expression', 'await_expression', 'parenthesiz
 const isUpper = (s: string): boolean => /^[A-Z]/.test(s);
 const line = (n: SyntaxNode): number => n.startPosition.row + 1;
 
+/** `Outer.Inner<X>` -> `Outer.Inner` (sin genéricos). */
+function dottedName(userType: SyntaxNode): string | undefined {
+  const ids = userType.namedChildren.filter((c) => c.type === 'type_identifier').map((c) => c.text);
+  return ids.length > 0 ? ids.join('.') : undefined;
+}
+
 /**
- * Tipo de receptor de una anotación: `Foo`, `Foo?`, `any Foo` -> `Foo`; `[Foo]` -> `Array`;
- * `[K: V]` -> `Dictionary`; funciones/tuplas -> su texto (nunca es un tipo del proyecto).
+ * Tipo de receptor de una anotación: `Foo`, `Foo?`, `any Foo` -> `Foo`; `A.B` -> `A.B`;
+ * `[Foo]` -> `Array`; `[K: V]` -> `Dictionary`; funciones/tuplas -> su texto (nunca es un tipo del proyecto).
  */
 export function receiverTypeOf(node: SyntaxNode | null | undefined): string | undefined {
   if (!node) return undefined;
@@ -39,27 +51,40 @@ export function receiverTypeOf(node: SyntaxNode | null | undefined): string | un
   }
   if (node.type === 'array_type') return 'Array';
   if (node.type === 'dictionary_type') return 'Dictionary';
-  if (node.type === 'user_type' || node.type === 'type_identifier') return typeNameOf(node);
+  if (node.type === 'user_type') return dottedName(node);
+  if (node.type === 'type_identifier') return node.text;
   return node.text;
 }
 
-/** Tipo inferible de un valor inicial: `Foo(…)`, `Outer.Inner(…)`, `Gen<T>(…)`, con try/await. */
-function inferredTypeOf(expr: SyntaxNode): string | undefined {
+/** Ruta de tipo en una expresión: `Foo` o `Outer.Inner` (solo identificadores en mayúscula). */
+function typePath(e: SyntaxNode | null | undefined): string | undefined {
+  if (!e) return undefined;
+  if (e.type === 'simple_identifier') return isUpper(e.text) ? e.text : undefined;
+  if (e.type !== 'navigation_expression') return undefined;
+  const m = e.childForFieldName('suffix')?.childForFieldName('suffix');
+  if (!m || !isUpper(m.text)) return undefined;
+  const head = typePath(e.childForFieldName('target'));
+  return head ? `${head}.${m.text}` : undefined;
+}
+
+function unwrapExpr(expr: SyntaxNode): SyntaxNode | undefined {
   let e: SyntaxNode | null | undefined = expr;
   while (e && UNWRAP_EXPRS.has(e.type)) e = e.childForFieldName('expr') ?? e.namedChildren[e.namedChildren.length - 1];
+  return e ?? undefined;
+}
+
+/** Tipo inferible de un valor inicial: `Foo(…)`, `Outer.Inner(…)`, `Gen<T>(…)`, con try/await. */
+function inferredTypeOf(expr: SyntaxNode, generics: ReadonlySet<string>): string | undefined {
+  const e = unwrapExpr(expr);
   if (!e) return undefined;
   if (e.type === 'constructor_expression') {
     const t = e.childForFieldName('constructed_type');
-    return t?.type === 'user_type' ? typeNameOf(t) : undefined;
+    return t?.type === 'user_type' ? dottedName(t) : undefined;
   }
   if (e.type !== 'call_expression') return undefined;
   const callee = e.namedChildren[0];
-  if (callee?.type === 'simple_identifier') return isUpper(callee.text) ? callee.text : undefined;
-  if (callee?.type === 'navigation_expression') {
-    const m = callee.childForFieldName('suffix')?.childForFieldName('suffix');
-    return m && isUpper(m.text) ? m.text : undefined;
-  }
-  return undefined;
+  const path = callee?.type === 'simple_identifier' || callee?.type === 'navigation_expression' ? typePath(callee) : undefined;
+  return path && !generics.has(path.split('.')[0]!) ? path : undefined;
 }
 
 function patternNames(pattern: SyntaxNode): string[] {
@@ -69,7 +94,7 @@ function patternNames(pattern: SyntaxNode): string[] {
 }
 
 /** Nombres que declara una property_declaration con su tipo (anotado o inferido de `T(…)`). */
-function bindingsOf(prop: SyntaxNode): [string, string | undefined][] {
+function bindingsOf(prop: SyntaxNode, generics: ReadonlySet<string>): [string, string | undefined][] {
   const out: [string, string | undefined][] = [];
   let pending: string[] = [];
   const settle = (t: string | undefined): void => {
@@ -79,7 +104,7 @@ function bindingsOf(prop: SyntaxNode): [string, string | undefined][] {
   for (const c of prop.namedChildren) {
     if (c.type === 'pattern') pending.push(...patternNames(c));
     else if (c.type === 'type_annotation') settle(receiverTypeOf(c));
-    else if (pending.length > 0 && c.type !== 'value_binding_pattern' && c.type !== 'modifiers') settle(inferredTypeOf(c));
+    else if (pending.length > 0 && c.type !== 'value_binding_pattern' && c.type !== 'modifiers') settle(inferredTypeOf(c, generics));
   }
   settle(undefined);
   return out;
@@ -112,10 +137,25 @@ function withGenerics(outer: ReadonlySet<string>, decl: SyntaxNode): ReadonlySet
   return names;
 }
 
+/** Nombres ligados en los patrones de un `case` (incluye el nombre del caso: se liga como desconocido, inocuo). */
+function casePatternNames(n: SyntaxNode): string[] {
+  const out: string[] = [];
+  const stack = [n];
+  while (stack.length > 0) {
+    const c = stack.pop()!;
+    if (c.type === 'simple_identifier') out.push(c.text);
+    else if (c.type === 'pattern' || c.type === 'switch_pattern') stack.push(...c.namedChildren);
+  }
+  return out;
+}
+
+const child = (s: Scope): Scope => ({ ...s, locals: { vars: new Map(), parent: s.locals } });
+
 /**
  * Referencias crudas de un archivo. `decls` debe venir de `extractDecls` sobre el mismo árbol:
  * cada referencia se atribuye al decl más interno que la contiene sintácticamente
  * (propiedad, función, init o tipo). Lo que no está dentro de ningún decl se ignora.
+ * Recorrido iterativo (pila explícita): no desborda con árboles muy profundos.
  */
 export function extractRefs(tree: Parser.Tree, decls: RawDecl[]): RawRef[] {
   const refs: RawRef[] = [];
@@ -144,69 +184,116 @@ export function extractRefs(tree: Parser.Tree, decls: RawDecl[]): RawRef[] {
     if (d.kind === 'property' && d.parentQualified) membersOf(d.parentQualified).set(d.name, d.declaredType);
   }
 
+  const stack: Task[] = [];
+  /** Encola en orden: la primera tarea se ejecuta primero. */
+  const schedule = (tasks: Task[]): void => {
+    for (let i = tasks.length - 1; i >= 0; i--) stack.push(tasks[i]!);
+  };
+  const kids = (n: SyntaxNode, s: Scope, skipId?: number): Task[] =>
+    n.namedChildren.filter((c) => c.id !== skipId).map((c) => ({ n: c, s }));
+
   const emit = (s: Scope, ref: Omit<RawRef, 'fromQualified'>): void => {
     if (s.from !== null) refs.push({ fromQualified: s.from, ...ref });
   };
 
+  /** Tipo de un nombre: bloques léxicos (de dentro hacia fuera) y luego propiedades del tipo. */
+  const typeOfName = (x: string, s: Scope): { found: boolean; type: string | undefined } => {
+    for (let b = s.locals; b !== null; b = b.parent) if (b.vars.has(x)) return { found: true, type: b.vars.get(x) };
+    const own = s.owner ? members.get(s.owner) : undefined;
+    if (own?.has(x)) return { found: true, type: own.get(x) };
+    return { found: false, type: undefined };
+  };
+
   const receiverOf = (target: SyntaxNode, s: Scope): string | undefined => {
-    if (target.type === 'simple_identifier') {
-      const x = target.text;
-      if (s.locals?.has(x)) return s.locals.get(x);
-      const own = s.owner ? members.get(s.owner) : undefined;
-      if (own?.has(x)) return own.get(x);
-      return isUpper(x) ? x : undefined; // `Foo.make()`: receptor estático
+    let t = target;
+    // `x!.m()` / `x?.m()`: el tipo conocido de x
+    while (t.type === 'postfix_expression' || UNWRAP_EXPRS.has(t.type)) {
+      const inner = t.childForFieldName('target') ?? t.childForFieldName('expr');
+      if (!inner) break;
+      t = inner;
     }
-    if (target.type === 'navigation_expression') {
-      const x = target.childForFieldName('suffix')?.childForFieldName('suffix')?.text;
-      if (!x) return undefined;
-      if (target.childForFieldName('target')?.type === 'self_expression') return s.owner ? members.get(s.owner)?.get(x) : undefined;
-      return isUpper(x) ? x : undefined; // `Outer.Inner.make()`: tipo anidado
+    if (t.type === 'simple_identifier') {
+      const hit = typeOfName(t.text, s);
+      if (hit.found) return hit.type;
+      return isUpper(t.text) && !s.generics.has(t.text) ? t.text : undefined; // `Foo.make()`: receptor estático
+    }
+    if (t.type === 'navigation_expression') {
+      if (t.childForFieldName('target')?.type === 'self_expression') {
+        const x = t.childForFieldName('suffix')?.childForFieldName('suffix')?.text;
+        return x && s.owner ? members.get(s.owner)?.get(x) : undefined;
+      }
+      return typePath(t); // `Outer.Inner.make()`: tipo anidado
     }
     return undefined;
   };
 
-  const walkChildren = (n: SyntaxNode, s: Scope, skipId?: number): void => {
-    for (const c of n.namedChildren) if (c.id !== skipId) walk(c, s);
+  /** Tipo del valor de un `if let x = v` / `guard let x = v`. */
+  const typeOfValue = (v: SyntaxNode, s: Scope): string | undefined =>
+    inferredTypeOf(v, s.generics) ?? receiverOf(v, s);
+
+  /** Ligaduras de las condiciones de if/guard/while: `let x = v`, `let x` (abreviado) y `case let`. */
+  const conditionBindings = (n: SyntaxNode, s: Scope): [string, string | undefined][] => {
+    const out: [string, string | undefined][] = [];
+    for (let i = 0; i < n.childCount; i++) {
+      const field = n.fieldNameForChild(i);
+      const c = n.child(i)!;
+      if (field === 'bound_identifier') {
+        const next = n.child(i + 1);
+        if (next?.type === '=') {
+          const value = n.child(i + 2);
+          out.push([c.text, value ? typeOfValue(value, s) : undefined]);
+        } else {
+          out.push([c.text, typeOfName(c.text, s).type]); // `if let x {`
+        }
+      } else if (field === 'condition' && c.type === 'pattern') {
+        for (const name of casePatternNames(c)) out.push([name, undefined]);
+      }
+    }
+    return out;
   };
 
-  const typeArgs = (t: SyntaxNode, s: Scope): void => {
-    for (const c of t.namedChildren) if (c.type === 'type_arguments') walk(c, s);
-  };
+  const typeArgs = (t: SyntaxNode, s: Scope): Task[] =>
+    t.namedChildren.filter((c) => c.type === 'type_arguments').map((c) => ({ n: c, s }));
 
   const typeDecl = (n: SyntaxNode, s: Scope): void => {
     const nameNode = n.childForFieldName('name');
     // mismo nombre que RawDecl.name: el último segmento (`extension Outer.Inner` -> `Inner`)
     const name = nameNode ? (nameNode.type === 'user_type' ? typeNameOf(nameNode) : nameNode.text.split('.').pop()) : undefined;
     const decl = nameNode && name ? take('type', n, name) : undefined;
-    if (!decl) { walkChildren(n, s, nameNode?.id); return; } // tipo local: cuenta para el decl que lo contiene
+    if (!decl) { schedule(kids(n, s, nameNode?.id)); return; } // tipo local: cuenta para el decl que lo contiene
     const q = decl.qualified;
+    const generics = withGenerics(s.generics, n);
     const body = n.childForFieldName('body');
     if (body) {
       for (const c of body.namedChildren) {
-        if (PROPERTY_NODES.has(c.type)) for (const [k, t] of bindingsOf(c)) membersOf(q).set(k, t);
+        if (PROPERTY_NODES.has(c.type)) for (const [k, t] of bindingsOf(c, generics)) membersOf(q).set(k, t);
       }
     }
-    walkChildren(n, { from: q, owner: q, locals: null, generics: withGenerics(s.generics, n) }, nameNode!.id);
+    schedule(kids(n, { from: q, owner: q, locals: null, generics }, nameNode!.id));
   };
 
   const funcDecl = (n: SyntaxNode, s: Scope): void => {
     const decl = take('function', n, signatureOf(n));
+    const generics = withGenerics(s.generics, n);
+    // Un miembro empieza un ámbito nuevo; una función anidada ve el bloque exterior, pero sus
+    // parámetros van a su propio bloque.
     const inner: Scope = decl
-      ? { from: decl.qualified, owner: s.owner, locals: new Map(), generics: withGenerics(s.generics, n) }
-      : { ...s, locals: s.locals ?? new Map(), generics: withGenerics(s.generics, n) }; // función anidada
+      ? { from: decl.qualified, owner: s.owner, locals: { vars: new Map(), parent: null }, generics }
+      : { ...s, locals: { vars: new Map(), parent: s.locals }, generics };
     for (const p of n.namedChildren) {
       if (p.type !== 'parameter') continue;
       const ids = p.namedChildren.filter((c) => c.type === 'simple_identifier');
       const typeNode = p.namedChildren.find((c) => c.type !== 'simple_identifier' && !c.type.endsWith('modifiers') && c.type !== 'attribute');
       const local = ids[ids.length - 1];
-      if (local) inner.locals!.set(local.text, receiverTypeOf(typeNode));
+      if (local) inner.locals!.vars.set(local.text, receiverTypeOf(typeNode));
     }
-    walkChildren(n, inner);
+    schedule(kids(n, inner));
   };
 
   const propDecl = (n: SyntaxNode, s: Scope): void => {
     let cur = s;
     let isMember = false;
+    const tasks: Task[] = [];
     for (const c of n.namedChildren) {
       if (c.type === 'pattern') {
         const names = patternNames(c);
@@ -214,12 +301,17 @@ export function extractRefs(tree: Parser.Tree, decls: RawDecl[]): RawRef[] {
         for (const extra of names.slice(1)) take('property', n, extra);
         if (decl) {
           isMember = true;
-          cur = { from: decl.qualified, owner: s.owner, locals: new Map(), generics: s.generics };
+          cur = { from: decl.qualified, owner: s.owner, locals: { vars: new Map(), parent: null }, generics: s.generics };
         }
       }
-      walk(c, cur);
+      tasks.push({ n: c, s: cur });
     }
-    if (!isMember && s.locals) for (const [k, t] of bindingsOf(n)) s.locals.set(k, t);
+    const block = s.locals;
+    if (!isMember && block) {
+      // una local se ve después de su declaración, en su bloque
+      tasks.push(() => { for (const [k, t] of bindingsOf(n, s.generics)) block.vars.set(k, t); });
+    }
+    schedule(tasks);
   };
 
   const call = (n: SyntaxNode, s: Scope): void => {
@@ -227,13 +319,13 @@ export function extractRefs(tree: Parser.Tree, decls: RawDecl[]): RawRef[] {
     const labels = labelsOf(n.namedChildren.find((c) => c.type === 'call_suffix'));
     if (callee?.type === 'simple_identifier') {
       const name = callee.text;
-      if (isUpper(name)) emit(s, { kind: 'construct', name, line: line(callee) });
+      if (isUpper(name)) { if (!s.generics.has(name)) emit(s, { kind: 'construct', name, line: line(callee) }); }
       else emit(s, { kind: 'call', name, labels, line: line(callee) });
     } else if (callee?.type === 'navigation_expression') {
       const target = callee.childForFieldName('target');
       const m = callee.childForFieldName('suffix')?.childForFieldName('suffix');
       if (target && m?.type === 'simple_identifier') {
-        if (isUpper(m.text)) emit(s, { kind: 'construct', name: m.text, line: line(m) }); // Outer.Inner(…)
+        if (isUpper(m.text)) emit(s, { kind: 'construct', name: typePath(callee) ?? m.text, line: line(m) }); // Outer.Inner(…)
         else if (target.type === 'self_expression') emit(s, { kind: 'call', name: m.text, labels, line: line(m) });
         else if (target.type !== 'super_expression') {
           const receiver = receiverOf(target, s);
@@ -241,22 +333,83 @@ export function extractRefs(tree: Parser.Tree, decls: RawDecl[]): RawRef[] {
         }
       }
     }
-    walkChildren(n, s);
+    schedule(kids(n, s));
   };
 
   const ctor = (n: SyntaxNode, s: Scope): void => {
     const t = n.childForFieldName('constructed_type');
     if (t?.type === 'user_type') {
-      const name = typeNameOf(t);
-      if (name && !s.generics.has(name)) emit(s, { kind: 'construct', name, line: line(t) });
-      typeArgs(t, s);
-      walkChildren(n, s, t.id);
+      const name = dottedName(t);
+      if (name && !s.generics.has(name.split('.')[0]!)) emit(s, { kind: 'construct', name, line: line(t) });
+      schedule([...typeArgs(t, s), ...kids(n, s, t.id)]);
     } else {
-      walkChildren(n, s); // `[Foo]()`: crea un Array; solo cuenta el uso de Foo
+      schedule(kids(n, s)); // `[Foo]()`: crea un Array; solo cuenta el uso de Foo
     }
   };
 
-  const walk = (n: SyntaxNode, s: Scope): void => {
+  /** if / while: las condiciones se evalúan fuera; lo ligado se ve en los cuerpos. */
+  const conditional = (n: SyntaxNode, s: Scope): void => {
+    const inner = child(s);
+    for (const [k, t] of conditionBindings(n, s)) inner.locals!.vars.set(k, t);
+    const tasks: Task[] = [];
+    for (let i = 0; i < n.childCount; i++) {
+      const c = n.child(i)!;
+      if (!c.isNamed) continue;
+      const field = n.fieldNameForChild(i);
+      tasks.push({ n: c, s: field === 'condition' || field === 'bound_identifier' ? s : inner });
+    }
+    schedule(tasks);
+  };
+
+  /** guard: lo ligado se ve después del guard, en el bloque que lo contiene. */
+  const guard = (n: SyntaxNode, s: Scope): void => {
+    const bound = conditionBindings(n, s);
+    const block = s.locals;
+    schedule([...kids(n, s), () => { if (block) for (const [k, t] of bound) block.vars.set(k, t); }]);
+  };
+
+  const forIn = (n: SyntaxNode, s: Scope): void => {
+    const inner = child(s);
+    const tasks: Task[] = [];
+    for (let i = 0; i < n.childCount; i++) {
+      const c = n.child(i)!;
+      if (!c.isNamed) continue;
+      const field = n.fieldNameForChild(i);
+      if (field === 'item') for (const name of casePatternNames(c)) inner.locals!.vars.set(name, undefined);
+      tasks.push({ n: c, s: field === 'collection' ? s : inner });
+    }
+    schedule(tasks);
+  };
+
+  const lambda = (n: SyntaxNode, s: Scope): void => {
+    const inner = child(s);
+    const fnType = n.namedChildren.find((c) => c.type === 'lambda_function_type');
+    const params = fnType?.namedChildren.find((c) => c.type === 'lambda_function_type_parameters');
+    for (const p of params?.namedChildren ?? []) {
+      if (p.type !== 'lambda_parameter') continue;
+      const ids = p.namedChildren.filter((c) => c.type === 'simple_identifier');
+      const typeNode = p.namedChildren.find((c) => c.type !== 'simple_identifier' && !c.type.endsWith('modifiers') && c.type !== 'attribute');
+      const local = ids[ids.length - 1];
+      if (local) inner.locals!.vars.set(local.text, typeNode ? receiverTypeOf(typeNode) : undefined);
+    }
+    schedule(kids(n, inner));
+  };
+
+  const caseScope = (n: SyntaxNode, s: Scope): void => {
+    const inner = child(s);
+    if (n.type === 'switch_entry') {
+      for (const c of n.namedChildren) {
+        if (c.type === 'switch_pattern') for (const name of casePatternNames(c)) inner.locals!.vars.set(name, undefined);
+      }
+    } else {
+      const err = n.childForFieldName('error');
+      const names = err ? casePatternNames(err) : ['error'];
+      for (const name of names) inner.locals!.vars.set(name, undefined);
+    }
+    schedule(kids(n, inner));
+  };
+
+  const visit = (n: SyntaxNode, s: Scope): void => {
     switch (n.type) {
       case 'import_declaration':
       case 'comment':
@@ -276,26 +429,44 @@ export function extractRefs(tree: Parser.Tree, decls: RawDecl[]): RawRef[] {
         return call(n, s);
       case 'constructor_expression':
         return ctor(n, s);
+      case 'statements':
+        return schedule(kids(n, child(s)));
+      case 'if_statement':
+      case 'while_statement':
+        return conditional(n, s);
+      case 'guard_statement':
+        return guard(n, s);
+      case 'for_statement':
+        return forIn(n, s);
+      case 'lambda_literal':
+        return lambda(n, s);
+      case 'switch_entry':
+      case 'catch_block':
+        return caseScope(n, s);
       case 'user_type': {
-        const name = typeNameOf(n);
-        if (name && !s.generics.has(name)) emit(s, { kind: 'type', name, line: line(n) });
-        return typeArgs(n, s);
+        const name = dottedName(n);
+        if (name && !s.generics.has(name.split('.')[0]!)) emit(s, { kind: 'type', name, line: line(n) });
+        return schedule(typeArgs(n, s));
       }
       case 'inheritance_specifier': {
         // La herencia sale de RawDecl.inherits; aquí solo los argumentos genéricos.
         const t = n.childForFieldName('inherits_from');
-        if (t) typeArgs(t, s);
+        if (t) schedule(typeArgs(t, s));
         return;
       }
       case 'type_parameter':
         // `<T: Foo>`: T no es una referencia; su restricción sí.
-        for (const c of n.namedChildren) if (c.type !== 'type_identifier') walk(c, s);
-        return;
+        return schedule(n.namedChildren.filter((c) => c.type !== 'type_identifier').map((c) => ({ n: c, s })));
       default:
-        walkChildren(n, s);
+        schedule(kids(n, s));
     }
   };
 
-  walk(tree.rootNode, { from: null, owner: null, locals: null, generics: new Set() });
+  stack.push({ n: tree.rootNode, s: { from: null, owner: null, locals: null, generics: new Set() } });
+  while (stack.length > 0) {
+    const t = stack.pop()!;
+    if (typeof t === 'function') t();
+    else visit(t.n, t.s);
+  }
   return refs;
 }

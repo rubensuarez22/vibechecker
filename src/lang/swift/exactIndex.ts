@@ -20,10 +20,17 @@ export interface ExactLoadOptions {
   helper?: string;
   lib?: string;
   platform?: NodeJS.Platform;
+  /** Tiempo máximo del ayudante (ms); por defecto 120 s. */
+  timeoutMs?: number;
+  /** Carpeta padre del directorio temporal `--db`; por defecto el tmp del sistema. */
+  tmpDir?: string;
+  /** Longitud máxima de una línea de salida (bytes); por defecto 8 MiB. */
+  maxLineBytes?: number;
 }
 
 const HELPER_NAME = 'vibechecker-swift-index';
 const HELPER_TIMEOUT_MS = 120_000;
+const MAX_LINE_BYTES = 8 << 20;
 const BATCH = 2000;
 // src/lang/swift y dist/lang/swift están a tres niveles de la raíz del repo.
 const REPO = fileURLToPath(new URL('../../../', import.meta.url));
@@ -57,6 +64,8 @@ export async function findIndexStore(projectRoot: string, opts: { home?: string 
   } catch {
     /* sin DerivedData */
   }
+  // Varias carpetas pueden apuntar al mismo proyecto (clones, builds viejos): gana la primera
+  // por orden alfabético que tenga DataStore.
   for (const e of entries.sort()) {
     const plist = join(derived, e, 'info.plist');
     if (!(await canRead(plist))) continue;
@@ -88,14 +97,14 @@ export async function findIndexStore(projectRoot: string, opts: { home?: string 
 export async function findIndexStoreLib(): Promise<string | null> {
   const rel = 'lib/libIndexStore.dylib';
   try {
-    const { stdout } = await execFileP('xcode-select', ['-p']);
+    const { stdout } = await execFileP('xcode-select', ['-p'], { timeout: 10_000 });
     const p = join(stdout.trim(), 'Toolchains/XcodeDefault.xctoolchain/usr', rel);
     if (await canRead(p)) return p;
   } catch {
     /* sin xcode-select */
   }
   try {
-    const { stdout } = await execFileP('xcrun', ['--find', 'swift']);
+    const { stdout } = await execFileP('xcrun', ['--find', 'swift'], { timeout: 10_000 });
     const p = join(dirname(stdout.trim()), '..', rel);
     if (await canRead(p)) return resolve(p);
   } catch {
@@ -123,12 +132,23 @@ export async function findHelper(opts: { helper?: string } = {}): Promise<string
 class HelperError extends Error {}
 
 const tick = () => new Promise<void>((r) => setImmediate(r));
+const bad = (line: string) => new HelperError(`salida no válida: ${line.slice(0, 80)}`);
+const str = (v: unknown, line: string): string => {
+  if (typeof v !== 'string') throw bad(line);
+  return v;
+};
+const num = (v: unknown, line: string): number => {
+  if (typeof v !== 'number' || !Number.isFinite(v)) throw bad(line);
+  return v;
+};
 
 /** Corre el ayudante y parsea su NDJSON por lotes sin bloquear el bucle de eventos. */
 async function runHelper(
   helper: string,
   args: string[],
   toRel: (abs: string) => string | null,
+  timeoutMs: number,
+  maxLine: number,
 ): Promise<ExactFacts> {
   const symbols: ExactSymbolEx[] = [];
   const occurrences: ExactOccurrence[] = [];
@@ -140,60 +160,69 @@ async function runHelper(
     try {
       v = JSON.parse(line);
     } catch {
-      throw new HelperError(`salida no válida: ${line.slice(0, 80)}`);
+      throw bad(line);
     }
-    if (typeof v !== 'object' || v === null) throw new HelperError(`salida no válida: ${line.slice(0, 80)}`);
+    if (typeof v !== 'object' || v === null) throw bad(line);
     const o = v as Record<string, unknown>;
     switch (o['t']) {
       case 'error':
-        errorMessage = String(o['message'] ?? 'error desconocido');
+        errorMessage = typeof o['message'] === 'string' ? o['message'] : 'error desconocido';
         return;
       case 'symbol': {
-        const file = toRel(String(o['file']));
-        if (file === null) return;
         const s: ExactSymbolEx = {
-          usr: String(o['usr']),
-          name: String(o['name']),
-          kind: String(o['kind']),
-          file,
-          line: Number(o['line']),
+          usr: str(o['usr'], line),
+          name: str(o['name'], line),
+          kind: str(o['kind'], line),
+          file: str(o['file'], line),
+          line: num(o['line'], line),
         };
+        const file = toRel(s.file);
+        if (file === null) return;
+        s.file = file;
         if (typeof o['parentUsr'] === 'string') s.parentUsr = o['parentUsr'];
         if (o['implicit'] === true) s.implicit = true;
         symbols.push(s);
         return;
       }
       case 'occ': {
-        const file = toRel(String(o['file']));
-        if (file === null) return;
+        if (!Array.isArray(o['roles'])) throw bad(line);
         const occ: ExactOccurrence = {
-          usr: String(o['usr']),
-          file,
-          line: Number(o['line']),
-          roles: Array.isArray(o['roles']) ? o['roles'].map(String) : [],
+          usr: str(o['usr'], line),
+          file: str(o['file'], line),
+          line: num(o['line'], line),
+          roles: o['roles'].map((r) => str(r, line)),
         };
+        const file = toRel(occ.file);
+        if (file === null) return;
+        occ.file = file;
         if (typeof o['containerUsr'] === 'string') occ.containerUsr = o['containerUsr'];
         if (typeof o['relatedUsr'] === 'string') occ.relatedUsr = o['relatedUsr'];
         occurrences.push(occ);
         return;
       }
       case 'unit': {
-        const file = toRel(String(o['file']));
-        if (file !== null) unitDates.set(file, Number(o['indexedAt']));
+        const abs = str(o['file'], line);
+        const at = num(o['indexedAt'], line);
+        const file = toRel(abs);
+        if (file !== null) unitDates.set(file, at);
         return;
       }
       default:
-        throw new HelperError(`salida no válida: ${line.slice(0, 80)}`);
+        throw bad(line);
     }
   };
 
   const child = spawn(helper, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  let timedOut = false;
   let stderr = '';
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', (d: string) => {
     if (stderr.length < 4000) stderr += d;
   });
-  const timer = setTimeout(() => child.kill('SIGKILL'), HELPER_TIMEOUT_MS);
+  const timer = setTimeout(() => {
+    timedOut = true;
+    child.kill('SIGKILL');
+  }, timeoutMs);
 
   const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((res, rej) => {
     child.once('error', rej);
@@ -201,45 +230,54 @@ async function runHelper(
   });
   exit.catch(() => undefined);
 
-  let parseError: HelperError | undefined;
   try {
-    child.stdout.setEncoding('utf8');
-    let buf = '';
-    let pending: string[] = [];
-    const drain = async (): Promise<void> => {
-      for (let i = 0; i < pending.length; i += BATCH) {
-        for (const l of pending.slice(i, i + BATCH)) if (l.trim()) handle(l);
-        await tick();
+    let parseError: HelperError | undefined;
+    try {
+      child.stdout.setEncoding('utf8');
+      let buf = '';
+      let pending: string[] = [];
+      const drain = async (): Promise<void> => {
+        for (let i = 0; i < pending.length; i += BATCH) {
+          for (const l of pending.slice(i, i + BATCH)) if (l.trim()) handle(l);
+          await tick();
+        }
+        pending = [];
+      };
+      for await (const chunk of child.stdout as AsyncIterable<string>) {
+        buf += chunk;
+        const parts = buf.split('\n');
+        buf = parts.pop() ?? '';
+        if (buf.length > maxLine || parts.some((l) => l.length > maxLine)) {
+          throw new HelperError('línea de salida demasiado larga');
+        }
+        pending.push(...parts);
+        if (pending.length >= BATCH) await drain();
       }
-      pending = [];
-    };
-    for await (const chunk of child.stdout as AsyncIterable<string>) {
-      buf += chunk;
-      const parts = buf.split('\n');
-      buf = parts.pop() ?? '';
-      pending.push(...parts);
-      if (pending.length >= BATCH) await drain();
-    }
-    if (buf.trim()) pending.push(buf);
-    await drain();
-  } catch (e) {
-    if (e instanceof HelperError) {
+      if (buf.trim()) pending.push(buf);
+      await drain();
+    } catch (e) {
+      if (!(e instanceof HelperError)) throw e;
       parseError = e;
       child.kill('SIGKILL');
-    } else throw e;
-  }
+    }
 
-  try {
-    const { code, signal } = await exit;
+    let res: { code: number | null; signal: NodeJS.Signals | null };
+    try {
+      res = await exit;
+    } catch (e) {
+      throw new HelperError(e instanceof Error ? e.message : String(e));
+    }
+    if (timedOut) throw new HelperError(`tardó más de ${Math.round(timeoutMs / 100) / 10} s`);
     if (parseError) throw parseError;
     if (errorMessage !== undefined) throw new HelperError(errorMessage);
-    if (signal) throw new HelperError(`terminó por la señal ${signal}`);
-    if (code !== 0) throw new HelperError(stderr.trim().split('\n')[0] || `código de salida ${code}`);
+    if (res.signal) throw new HelperError(`terminó por la señal ${res.signal}`);
+    if (res.code !== 0) throw new HelperError(stderr.trim().split('\n')[0] || `código de salida ${res.code}`);
   } catch (e) {
     if (e instanceof HelperError) throw e;
     throw new HelperError(e instanceof Error ? e.message : String(e));
   } finally {
     clearTimeout(timer);
+    child.kill('SIGKILL'); // no-op si ya terminó
   }
   return { symbols, occurrences, unitDates };
 }
@@ -254,22 +292,33 @@ export const swiftExact: ExactIndexer & {
     if (!store) return { unavailable: 'No se encontró el índice: compila el proyecto en Xcode' };
     const lib = opts.lib ?? (await findIndexStoreLib());
     if (!lib) return { unavailable: 'No se encontró libIndexStore (¿Xcode instalado?)' };
-    const helper = await findHelper(opts.helper === undefined ? {} : { helper: opts.helper });
+    const explicit = opts.helper ?? process.env['VIBECHECKER_SWIFT_INDEX'];
+    const helper = await findHelper(explicit === undefined ? {} : { helper: explicit });
     if (!helper) {
-      return { unavailable: 'El ayudante falló: no está compilado (swift build -c release en swift-helper)' };
+      return {
+        unavailable: explicit
+          ? `El ayudante falló: no es ejecutable o no existe: ${explicit}`
+          : 'El ayudante falló: no está compilado (swift build -c release en swift-helper)',
+      };
     }
 
     const root = await real(projectRoot);
     const wanted = files.length > 0 ? new Set(files.map((f) => f.split(sep).join('/'))) : null;
     const toRel = (abs: string): string | null => {
       const r = relative(root, abs).split(sep).join('/');
-      if (r.startsWith('..') || r === '') return null;
+      if (r === '' || r === '..' || r.startsWith('../')) return null;
       return wanted && !wanted.has(r) ? null : r;
     };
 
-    const db = await mkdtemp(join(tmpdir(), 'vibechecker-idx-'));
+    const db = await mkdtemp(join(opts.tmpDir ?? tmpdir(), 'vibechecker-idx-'));
     try {
-      return await runHelper(helper, ['--store', store, '--lib', lib, '--db', db, '--root', root], toRel);
+      return await runHelper(
+        helper,
+        ['--store', store, '--lib', lib, '--db', db, '--root', root],
+        toRel,
+        opts.timeoutMs ?? HELPER_TIMEOUT_MS,
+        opts.maxLineBytes ?? MAX_LINE_BYTES,
+      );
     } catch (e) {
       return { unavailable: `El ayudante falló: ${e instanceof Error ? e.message : String(e)}` };
     } finally {

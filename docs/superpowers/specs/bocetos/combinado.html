@@ -1,0 +1,160 @@
+<h2>A + B + C juntos: dos miradas al mismo código</h2>
+<p class="subtitle">Arriba, <b>Estructura</b> (la abstracción: quién depende de quién). Abajo, <b>Flujo</b> (lo que pasa en el código: qué hace una función, paso a paso). El inspector con métricas está en las dos. Flujo de ejemplo con <code>PlaceOrderUseCase.execute</code>; nombres y números son ilustrativos.</p>
+
+<style>
+  .t { font: 11px system-ui; fill: #222; }
+  .ts { font: 10px system-ui; fill: #666; }
+  .tb { font: 600 12px system-ui; fill: #222; }
+  .th { font: 700 13px system-ui; fill: #222; }
+  .mono { font: 11px ui-monospace, Menlo, monospace; fill: #222; }
+  .solid { stroke: #555; stroke-width: 1.4; fill: none; marker-end: url(#a2); }
+  .dash { stroke: #555; stroke-width: 1.4; fill: none; stroke-dasharray: 4 3; marker-end: url(#a2); }
+  .bad { stroke: #c62828; stroke-width: 2; fill: none; marker-end: url(#ar2); }
+  .mockup-body svg { width: 100%; height: auto; display: block; background: #fbfaf7; border-radius: 8px; }
+  @keyframes pulse2 { 0%,100% { stroke-opacity: 1 } 50% { stroke-opacity: .25 } }
+  .changed { stroke: #e68a00 !important; stroke-width: 3 !important; animation: pulse2 1.6s infinite; }
+  .note { font-size: 13px; line-height: 1.45; margin: 8px 0 0; }
+  ul.note { padding-left: 18px; }
+</style>
+
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+    <marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#c62828"/></marker>
+  </defs>
+</svg>
+
+<div class="mockup">
+  <div class="mockup-header">Modo Estructura · zoom medio (A) + inspector (C)</div>
+  <div class="mockup-body">
+    <svg viewBox="0 0 900 380">
+      <!-- top bar -->
+      <rect x="0" y="0" width="900" height="40" fill="#efede7"/>
+      <rect x="12" y="8" width="170" height="24" rx="12" fill="#fff" stroke="#bbb"/>
+      <rect x="14" y="10" width="84" height="20" rx="10" fill="#333"/><text x="56" y="24" text-anchor="middle" class="t" fill="#fff" style="fill:#fff">Estructura</text>
+      <text x="140" y="24" text-anchor="middle" class="t">Flujo</text>
+      <text x="200" y="25" class="ts">MiApp  ›  Checkout</text>
+      <rect x="430" y="8" width="200" height="24" rx="6" fill="#fff" stroke="#bbb"/><text x="440" y="24" class="ts">Buscar tipo, función, archivo…</text>
+      <text x="650" y="20" class="ts">mapa 94 % confirmado</text>
+      <text x="650" y="33" class="ts">● en vivo · 3 cambios en la sesión</text>
+
+      <!-- canvas -->
+      <rect x="12" y="52" width="110" height="44" rx="8" fill="#eceae4" stroke="#bbb"/><text x="67" y="78" text-anchor="middle" class="tb">Authentication</text>
+      <rect x="12" y="106" width="110" height="44" rx="8" fill="#eceae4" stroke="#bbb"/><text x="67" y="132" text-anchor="middle" class="tb">Profile</text>
+      <rect x="12" y="160" width="110" height="44" rx="8" fill="#eceae4" stroke="#bbb"/><text x="67" y="186" text-anchor="middle" class="tb">Catalog</text>
+      <rect x="12" y="214" width="110" height="44" rx="8" fill="#eceae4" stroke="#bbb"/><text x="67" y="240" text-anchor="middle" class="tb">Settings</text>
+
+      <rect x="138" y="52" width="520" height="316" rx="12" fill="#fff" stroke="#888"/>
+      <text x="152" y="72" class="th">Checkout</text>
+      <rect x="150" y="82" width="160" height="276" rx="8" fill="#f2f6fb" stroke="#c9d6e6"/><text x="160" y="98" class="ts">PRESENTATION</text>
+      <rect x="322" y="82" width="170" height="276" rx="8" fill="#f3f8f1" stroke="#cfe0c8"/><text x="332" y="98" class="ts">DOMAIN</text>
+      <rect x="504" y="82" width="144" height="276" rx="8" fill="#fbf4ec" stroke="#e6d3bd"/><text x="514" y="98" class="ts">DATA</text>
+
+      <rect x="160" y="110" width="140" height="30" rx="6" fill="#fff" stroke="#999"/><text x="230" y="129" text-anchor="middle" class="t">CheckoutViewModel</text>
+      <rect x="160" y="160" width="140" height="30" rx="6" fill="#fff" stroke="#999"/><text x="230" y="179" text-anchor="middle" class="t">CheckoutCoordinator</text>
+      <rect x="160" y="210" width="140" height="30" rx="6" fill="#fff" stroke="#999"/><text x="230" y="229" text-anchor="middle" class="t">CheckoutView</text>
+
+      <rect x="330" y="110" width="154" height="30" rx="6" fill="#fff4e0" stroke="#e68a00" class="changed"/><text x="407" y="129" text-anchor="middle" class="t">PlaceOrderUseCase</text>
+      <rect x="330" y="160" width="154" height="30" rx="6" fill="#fff" stroke="#999"/><text x="407" y="179" text-anchor="middle" class="t">OrderRepositorying</text>
+      <rect x="330" y="210" width="154" height="30" rx="6" fill="#fff" stroke="#999"/><text x="407" y="229" text-anchor="middle" class="t">InventoryRepositorying</text>
+      <rect x="330" y="260" width="154" height="30" rx="6" fill="#fff" stroke="#999"/><text x="407" y="279" text-anchor="middle" class="t">OrderResult</text>
+
+      <rect x="512" y="160" width="128" height="30" rx="6" fill="#fff" stroke="#999"/><text x="576" y="179" text-anchor="middle" class="t">OrderRepository</text>
+      <rect x="512" y="210" width="128" height="30" rx="6" fill="#fff" stroke="#999"/><text x="576" y="229" text-anchor="middle" class="t">PaymentGateway</text>
+
+      <path d="M300,125 L328,125" class="solid"/>
+      <path d="M407,140 L407,158" class="solid"/>
+      <path d="M484,130 C500,150 495,205 486,220" class="solid"/>
+      <path d="M512,175 L486,175" class="dash"/>
+      <path d="M300,225 C420,330 540,300 572,242" class="bad"/>
+      <text x="380" y="342" class="t" style="fill:#c62828">✕ vista → Data (rompe capas)</text>
+      <path d="M230,160 L230,142" class="solid"/>
+
+      <!-- inspector -->
+      <rect x="672" y="52" width="216" height="316" rx="10" fill="#fff" stroke="#bbb"/>
+      <text x="684" y="74" class="tb">PlaceOrderUseCase</text>
+      <text x="684" y="90" class="ts">struct · Domain · Checkout · cambiado hace 2 min</text>
+      <text x="684" y="116" class="ts">SALUD</text>
+      <text x="684" y="134" class="t">● Complejidad 3 · baja</text>
+      <text x="684" y="152" class="t">● Cobertura 92 % · tras último ⌘U</text>
+      <text x="684" y="170" class="t">● CRAP 3.0 · sano</text>
+      <text x="684" y="188" class="t">◌ Mutación · sin datos</text>
+      <text x="684" y="214" class="ts">CONEXIONES</text>
+      <text x="684" y="232" class="t">Usado por 2  ·  usa 4</text>
+      <text x="684" y="250" class="t">— 5 confirmadas   - - 1 probable</text>
+      <text x="684" y="276" class="ts">FUNCIONES</text>
+      <text x="684" y="294" class="t">execute(cart:…)  →  ver flujo</text>
+      <text x="684" y="312" class="t">init(…)</text>
+      <text x="684" y="346" class="t" style="fill:#1f5fa8">Abrir en Xcode · línea 18 ›</text>
+    </svg>
+  </div>
+</div>
+
+<div class="mockup" style="margin-top:18px">
+  <div class="mockup-header">Modo Flujo · execute(cart:…) por niveles (B) + inspector (C)</div>
+  <div class="mockup-body">
+    <svg viewBox="0 0 900 400">
+      <rect x="0" y="0" width="900" height="40" fill="#efede7"/>
+      <rect x="12" y="8" width="170" height="24" rx="12" fill="#fff" stroke="#bbb"/>
+      <text x="56" y="24" text-anchor="middle" class="t">Estructura</text>
+      <rect x="98" y="10" width="82" height="20" rx="10" fill="#333"/><text x="139" y="24" text-anchor="middle" class="t" style="fill:#fff">Flujo</text>
+      <text x="200" y="25" class="ts">MiApp  ›  Checkout  ›  PlaceOrderUseCase  ›  </text><text x="456" y="25" class="tb">execute(cart:…)</text>
+
+      <!-- callers -->
+      <text x="20" y="66" class="ts">LA LLAMAN</text>
+      <rect x="20" y="76" width="150" height="30" rx="6" fill="#fff" stroke="#999"/><text x="95" y="95" text-anchor="middle" class="t">CheckoutViewModel</text>
+      <rect x="20" y="116" width="150" height="30" rx="6" fill="#fff" stroke="#999"/><text x="95" y="135" text-anchor="middle" class="t">ExpressCheckoutPerforming</text>
+      <path d="M170,91 L220,110" class="solid"/>
+      <path d="M170,131 L220,118" class="dash"/>
+
+      <!-- steps -->
+      <rect x="222" y="62" width="420" height="326" rx="10" fill="#fff" stroke="#888"/>
+      <text x="236" y="84" class="th">execute(cart:…) → OrderResult</text>
+
+      <rect x="236" y="98" width="392" height="30" rx="6" fill="#f3f8f1" stroke="#cfe0c8"/>
+      <text x="246" y="117" class="mono">1  Order(items:, address:, …)</text>
+
+      <rect x="236" y="138" width="392" height="30" rx="6" fill="#f3f8f1" stroke="#cfe0c8"/>
+      <text x="246" y="157" class="mono">2  await orderRepository.submit(order)</text>
+      <text x="546" y="157" class="ts">puede lanzar ↑</text>
+
+      <polygon points="432,180 470,198 432,216 394,198" fill="#fff" stroke="#999"/>
+      <text x="432" y="202" text-anchor="middle" class="t">success?</text>
+      <text x="480" y="202" class="ts">no → return result</text>
+
+      <rect x="236" y="228" width="392" height="30" rx="6" fill="#f3f8f1" stroke="#cfe0c8"/>
+      <text x="246" y="247" class="mono">3  try? await inventoryRepository.refreshStock()</text>
+      <text x="246" y="272" class="ts">     error → se registra y se conserva el stock anterior</text>
+
+      <rect x="236" y="284" width="392" height="30" rx="6" fill="#f3f8f1" stroke="#cfe0c8"/>
+      <text x="246" y="303" class="mono">4  orderObserver?.orderPlaced(at: now())</text>
+
+      <rect x="236" y="324" width="392" height="30" rx="6" fill="#f3f8f1" stroke="#cfe0c8"/>
+      <text x="246" y="343" class="mono">5  return result</text>
+      <path d="M432,128 L432,136" class="solid"/>
+      <path d="M432,168 L432,178" class="solid"/>
+      <path d="M432,216 L432,226" class="solid"/>
+
+      <!-- callees resolved -->
+      <text x="660" y="66" class="ts">A DÓNDE VA DE VERDAD</text>
+      <rect x="660" y="134" width="228" height="44" rx="6" fill="#fff" stroke="#999"/>
+      <text x="670" y="152" class="t">OrderRepositorying.submit</text>
+      <text x="670" y="169" class="ts">→ OrderRepository.submit · única impl. ✓</text>
+      <rect x="660" y="222" width="228" height="44" rx="6" fill="#fff" stroke="#999"/>
+      <text x="670" y="240" class="t">InventoryRepositorying.refreshStock</text>
+      <text x="670" y="257" class="ts">→ 2 implementaciones · ambigua ?</text>
+      <rect x="660" y="280" width="228" height="44" rx="6" fill="#fff" stroke="#999"/>
+      <text x="670" y="298" class="t">OrderPlacedObserving</text>
+      <text x="670" y="315" class="ts">→ lo conecta el composition root</text>
+      <path d="M628,153 L658,155" class="solid"/>
+      <path d="M628,243 L658,244" class="dash"/>
+      <path d="M628,299 L658,301" class="solid"/>
+    </svg>
+  </div>
+</div>
+
+<ul class="note">
+  <li><b>Estructura</b> es la vista A: el lienzo con zoom, de feature a capa a tipo. Doble clic en una función te lleva a su Flujo.</li>
+  <li><b>Flujo</b> es la vista B pero con lo que pasa dentro: pasos, decisiones, qué puede fallar, y a la derecha a qué implementación real llega cada llamada a un protocolo.</li>
+  <li>El <b>inspector</b> (C) acompaña a las dos: salud, conexiones, y abrir en Xcode. La ruta de arriba te regresa a cualquier nivel.</li>
+</ul>

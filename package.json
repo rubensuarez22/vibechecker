@@ -1,0 +1,35 @@
+{
+  "name": "vibechecker",
+  "version": "0.1.0",
+  "description": "Mapa vivo de código para supervisar código escrito por IA",
+  "type": "module",
+  "bin": {
+    "vibechecker": "dist/cli.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "build": "tsc -p . && vite build",
+    "bench": "tsx bench/run.ts"
+  },
+  "dependencies": {
+    "chokidar": "^6.0.1",
+    "cytoscape": "^3.35.1",
+    "cytoscape-fcose": "^2.2.0",
+    "open": "^11.0.4",
+    "tree-sitter-wasms": "0.1.13",
+    "web-tree-sitter": "0.22.6",
+    "ws": "^8.23.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vitest": "^4.1.12"
+  }
+}

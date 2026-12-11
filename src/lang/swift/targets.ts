@@ -19,7 +19,7 @@ function norm(p: string): string {
 }
 
 function alwaysExcluded(rel: string): boolean {
-  if (rel === 'Package.swift' || rel.endsWith('/Package.swift')) return true;
+  if (/(^|\/)Package(@swift-[\d.]+)?\.swift$/.test(rel)) return true;
   return rel.split('/').some((seg) => EXCLUDED_DIRS.includes(seg));
 }
 
@@ -68,7 +68,8 @@ const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is st
 
 interface SyncMember { root: string; origin: Origin; exceptions: string[] }
 
-function pbxMap(objects: Record<string, Obj>): TargetMap {
+/** Mapa de pertenencia a partir del diccionario `objects` ya parseado del pbxproj. */
+export function targetMapFromObjects(objects: Record<string, Obj>): TargetMap {
   // padre de cada objeto de grupo, para resolver rutas encadenadas por <group>
   const parentOf = new Map<string, string>();
   for (const [id, o] of Object.entries(objects)) {
@@ -91,9 +92,8 @@ function pbxMap(objects: Record<string, Obj>): TargetMap {
   const files = new Map<string, Origin>();
   const sourceRoots = new Set<string>();
 
-  for (const t of Object.values(objects)) {
+  for (const [targetId, t] of Object.entries(objects)) {
     if (t.isa !== 'PBXNativeTarget') continue;
-    const targetId = Object.keys(objects).find((k) => objects[k] === t) ?? '';
     const origin = originOfProduct(str(t.productType) ?? '');
     for (const gid of strs(t.fileSystemSynchronizedGroups)) {
       const g = objects[gid];
@@ -144,7 +144,8 @@ function pbxMap(objects: Record<string, Obj>): TargetMap {
 function findXcodeproj(root: string): string | null {
   let names: string[];
   try { names = readdirSync(root); } catch { return null; }
-  const hit = names.filter((n) => n.endsWith('.xcodeproj') && !EXCLUDED_DIRS.includes(n)).sort()[0];
+  // solo se lee el primer .xcodeproj (orden alfabético)
+  const hit = names.filter((n) => n.endsWith('.xcodeproj')).sort()[0];
   return hit ? join(root, hit) : null;
 }
 
@@ -154,9 +155,10 @@ export async function loadTargetMap(projectRoot: string): Promise<TargetMap> {
     try {
       const { stdout } = await run('plutil', ['-convert', 'json', '-o', '-', join(proj, 'project.pbxproj')], {
         maxBuffer: 64 * 1024 * 1024,
+        timeout: 15_000,
       });
       const parsed = JSON.parse(stdout) as { objects?: Record<string, Obj> };
-      if (parsed.objects) return pbxMap(parsed.objects);
+      if (parsed.objects) return targetMapFromObjects(parsed.objects);
     } catch { /* plutil falló: reglas de disposición */ }
   }
   return layoutMap(projectRoot);

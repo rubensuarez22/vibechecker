@@ -4,7 +4,11 @@ interface Frame { start: number; debug: boolean }
 
 /** Una condición cuenta como debug si menciona DEBUG sin negarlo (`!DEBUG`). */
 function isDebugCondition(cond: string): boolean {
-  return /\bDEBUG\b/.test(cond.replace(/!\s*DEBUG\b/g, ''));
+  const c = cond
+    .replace(/\/\/.*$/, '')
+    .replace(/!\s*\([^()]*\bDEBUG\b[^()]*\)/g, '')
+    .replace(/!\s*DEBUG\b/g, '');
+  return /\bDEBUG\b/.test(c);
 }
 
 /**
@@ -18,7 +22,9 @@ export function debugRanges(source: string): SourceRange[] {
   const close = (f: Frame, line: number): void => {
     if (f.debug) out.push({ startLine: f.start, endLine: line });
   };
-  source.split(/\r?\n/).forEach((raw, i) => {
+  const lines = source.split(/\r?\n/);
+  if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
+  lines.forEach((raw, i) => {
     const line = i + 1;
     const t = raw.trimStart();
     let m: RegExpMatchArray | null;
@@ -37,5 +43,7 @@ export function debugRanges(source: string): SourceRange[] {
       if (f) close(f, line);
     }
   });
+  // archivo a medias: las ramas debug sin cerrar llegan hasta la última línea
+  for (const f of stack) close(f, lines.length);
   return out.sort((a, b) => a.startLine - b.startLine || a.endLine - b.endLine);
 }

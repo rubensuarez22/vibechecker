@@ -1,8 +1,10 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
 import { debugRanges } from '../../src/lang/swift/debugRegions.js';
-import { loadTargetMap } from '../../src/lang/swift/targets.js';
+import { loadTargetMap, targetMapFromObjects } from '../../src/lang/swift/targets.js';
 
 const fxPath = (p: string): string => fileURLToPath(new URL(`../../fixtures/swift/${p}`, import.meta.url));
 const darwin = process.platform === 'darwin';
@@ -26,6 +28,16 @@ describe('debugRanges', () => {
   it('#elseif DEBUG y condiciones compuestas', () => {
     const src = ['#if os(iOS)', 'a', '#elseif DEBUG', 'b', '#endif', '#if DEBUG && canImport(X)', 'c', '#endif'].join('\n');
     expect(debugRanges(src)).toEqual([{ startLine: 3, endLine: 5 }, { startLine: 6, endLine: 8 }]);
+  });
+
+  it('!(DEBUG) negado y comentario final en la directiva', () => {
+    expect(debugRanges(['#if !(DEBUG || X)', 'a', '#endif'].join('\n'))).toEqual([]);
+    expect(debugRanges(['#if DEBUG // solo dev', 'a', '#endif'].join('\n'))).toEqual([{ startLine: 1, endLine: 3 }]);
+    expect(debugRanges(['#if os(iOS) // DEBUG', 'a', '#endif'].join('\n'))).toEqual([]);
+  });
+
+  it('#if DEBUG sin cerrar llega hasta la última línea', () => {
+    expect(debugRanges('a\n#if DEBUG\nb\nc\n')).toEqual([{ startLine: 2, endLine: 4 }]);
   });
 
   it('bloques anidados', () => {
@@ -52,5 +64,71 @@ describe('loadTargetMap', () => {
     expect(m.originOf('Demo/Scripts/tool.swift')).toBe('excluded');
     expect(m.originOf('Other/Loose.swift')).toBe('excluded');
     expect(m.sourceRoots).toEqual(expect.arrayContaining(['Demo', 'DemoTests']));
+  });
+});
+
+describe('targetMapFromObjects', () => {
+  const tgt = (productType: string, phase: string, synced: string[] = []) =>
+    ({ isa: 'PBXNativeTarget', productType, buildPhases: [phase], fileSystemSynchronizedGroups: synced });
+  const objects = {
+    app: tgt('com.apple.product-type.application', 'phApp'),
+    ui: tgt('com.apple.product-type.bundle.ui-testing', 'phUi'),
+    ext: tgt('com.apple.product-type.app-extension', 'phExt'),
+    unit: tgt('com.apple.product-type.bundle.unit-test', 'phUnit', ['sync']),
+    phApp: { isa: 'PBXSourcesBuildPhase', files: ['bfShared', 'bfClassic'] },
+    phUi: { isa: 'PBXSourcesBuildPhase', files: ['bfShared', 'bfUi'] },
+    phExt: { isa: 'PBXSourcesBuildPhase', files: ['bfExt', 'bfSharedExt'] },
+    phUnit: { isa: 'PBXSourcesBuildPhase', files: ['bfSharedExt'] },
+    bfShared: { isa: 'PBXBuildFile', fileRef: 'rShared' },
+    bfClassic: { isa: 'PBXBuildFile', fileRef: 'rClassic' },
+    bfUi: { isa: 'PBXBuildFile', fileRef: 'rUi' },
+    bfExt: { isa: 'PBXBuildFile', fileRef: 'rExt' },
+    bfSharedExt: { isa: 'PBXBuildFile', fileRef: 'rSharedExt' },
+    rShared: { isa: 'PBXFileReference', path: 'Shared.swift', sourceTree: '<group>' },
+    rClassic: { isa: 'PBXFileReference', path: 'Classic.swift', sourceTree: '<group>' },
+    rUi: { isa: 'PBXFileReference', path: 'UITests.swift', sourceTree: '<group>' },
+    rExt: { isa: 'PBXFileReference', path: 'Ext.swift', sourceTree: '<group>' },
+    rSharedExt: { isa: 'PBXFileReference', path: 'ExtShared.swift', sourceTree: '<group>' },
+    main: { isa: 'PBXGroup', children: ['gApp', 'gTools'], sourceTree: '<group>' },
+    gApp: { isa: 'PBXGroup', path: 'App', children: ['gSub', 'rShared', 'rUi'], sourceTree: '<group>' },
+    gSub: { isa: 'PBXGroup', path: 'Sub', children: ['rClassic'], sourceTree: '<group>' },
+    gTools: { isa: 'PBXGroup', path: 'Tools', children: ['rExt', 'rSharedExt'], sourceTree: '<group>' },
+    sync: { isa: 'PBXFileSystemSynchronizedRootGroup', path: 'Synced', sourceTree: '<group>' },
+  };
+  const m = targetMapFromObjects(objects as never);
+
+  it('referencia clásica con cadena de grupos <group>', () => {
+    expect(m.originOf('App/Sub/Classic.swift')).toBe('production');
+    expect(m.sourceRoots).toEqual(expect.arrayContaining(['App/Sub', 'Synced']));
+  });
+
+  it('archivo en varios targets: gana production > other-target > test', () => {
+    expect(m.originOf('App/Shared.swift')).toBe('production'); // app + ui-testing
+    expect(m.originOf('Tools/ExtShared.swift')).toBe('other-target'); // extension + unit-test
+  });
+
+  it('ui-testing y otros productos', () => {
+    expect(m.originOf('App/UITests.swift')).toBe('test');
+    expect(m.originOf('Tools/Ext.swift')).toBe('other-target');
+    expect(m.originOf('Synced/X.swift')).toBe('test');
+    expect(m.originOf('Nope/X.swift')).toBe('excluded');
+  });
+
+  it('manifiestos Package@swift-*.swift excluidos', () => {
+    expect(m.originOf('Package@swift-5.9.swift')).toBe('excluded');
+  });
+});
+
+describe('loadTargetMap fallback', () => {
+  it('pbxproj roto: no lanza y usa reglas de disposición', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vc-bad-'));
+    try {
+      mkdirSync(join(dir, 'Bad.xcodeproj'));
+      writeFileSync(join(dir, 'Bad.xcodeproj', 'project.pbxproj'), 'not a plist {{{');
+      mkdirSync(join(dir, 'Pods'));
+      const m = await loadTargetMap(dir);
+      expect(m.originOf('Foo/A.swift')).toBe('production');
+      expect(m.originOf('Pods/B.swift')).toBe('excluded');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

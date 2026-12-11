@@ -18,34 +18,104 @@ const baseName = (name: string): string => {
   return i < 0 ? name : name.slice(0, i);
 };
 
+export type MergeResult = { graph: Graph; status: ExactStatus };
+
+/** Resultado de `ExactIndexer.load` aplicado al grafo: si no hay índice, el grafo rápido sigue tal cual. */
+export async function applyExact(
+  fast: Graph,
+  loaded: ExactFacts | { unavailable: string },
+  mtimes: Map<string, number>,
+): Promise<MergeResult> {
+  if ('unavailable' in loaded) {
+    return { graph: fast, status: { available: false, reason: loaded.unavailable, indexedFiles: 0, staleFiles: 0 } };
+  }
+  return mergeExact(fast, loaded, mtimes);
+}
+
 /**
  * Fusiona los hechos del índice sobre el grafo rápido. No muta `fast`: devuelve un grafo nuevo
- * (los nodos se comparten). Un archivo es fresco si su unidad es al menos tan reciente como su mtime.
+ * (los nodos se comparten).
+ *
+ * Un archivo es fresco (R19) si su unidad es al menos tan reciente como su mtime, cada definición
+ * explícita del índice en ese archivo cae en un nodo rápido con el mismo nombre en esa misma línea
+ * y ninguno de sus nodos tiene `parseError`.
  * - Aristas cuya evidencia está en un archivo fresco: se reemplazan por las del índice (`confirmed`).
  * - Aristas cuya evidencia está en un archivo no fresco: se conservan con `awaitingConfirmation`,
  *   y los hechos del índice de ese archivo se ignoran.
+ * - Los símbolos de archivos no frescos solo se asocian por nombre calificado, nunca por línea.
  */
 export async function mergeExact(
   fast: Graph,
   exact: ExactFacts,
   mtimes: Map<string, number>,
-): Promise<{ graph: Graph; status: ExactStatus }> {
-  // ---- frescura por archivo
-  const files = new Set<string>();
+): Promise<MergeResult> {
+  let i = 0;
+  const step = async (): Promise<void> => {
+    if (++i % BATCH === 0) await tick();
+  };
+
+  // ---- archivos del grafo y nodos por archivo/línea
+  const files = new Set<string>(mtimes.keys());
   const byFile = new Map<string, GraphNode[]>();
   const byLine = new Map<string, GraphNode[]>(); // `${file}\0${nameLine}`
+  const parseErrors = new Set<string>();
   for (const n of fast.nodes.values()) {
     if (n.kind === 'group' || n.file === undefined) continue;
     files.add(n.file);
+    if (n.parseError) parseErrors.add(n.file);
     if (n.range === undefined) continue;
     push(byFile, n.file, n);
     if (n.nameLine !== undefined) push(byLine, `${n.file}\0${n.nameLine}`, n);
   }
+  // Un archivo con solo `extension Foo: P {}` no tiene nodos, pero sí la evidencia de una arista.
+  for (const e of fast.edges.values()) files.add(e.evidence.file);
+
+  const syms = new Map<string, Sym>();
+  for (const s of exact.symbols) {
+    await step();
+    if (!syms.has(s.usr)) syms.set(s.usr, s);
+  }
+  const parentOf = (s: Sym): Sym | undefined => (s.parentUsr === undefined ? undefined : syms.get(s.parentUsr));
+  const isAccessor = (s: Sym): boolean => {
+    const p = parentOf(s);
+    return !s.name.includes('(') || (p !== undefined && PROPERTY_KINDS.has(p.kind));
+  };
+  /** Definiciones que la capa rápida modela como nodo (tipos, funciones, inits explícitos, propiedades). */
+  const modeled = (s: Sym, roles: string[]): boolean => {
+    if (TYPE_KINDS.has(s.kind)) return true;
+    if (s.kind === 'constructor') return true;
+    if (FUNCTION_KINDS.has(s.kind)) return !roles.includes('accessorOf') && !isAccessor(s);
+    if (PROPERTY_KINDS.has(s.kind)) return !s.name.includes('('); // subscript(_:) no es nodo
+    return false;
+  };
+
+  // ---- pre-pasada: R19 (definiciones en su línea), extensiones y supertipos
+  const mismatched = new Set<string>();
+  const extNominal = new Map<string, string>(); // usr de extensión -> usr del tipo extendido
+  const baseOfs: ExactOccurrence[] = [];
+  for (const o of exact.occurrences) {
+    await step();
+    const r = o.roles;
+    if (r.includes('definition') && !r.includes('implicit')) {
+      if (!files.has(o.file) || mismatched.has(o.file)) continue;
+      const s = syms.get(o.usr);
+      if (s === undefined || !modeled(s, r)) continue;
+      const here = byLine.get(`${o.file}\0${o.line}`) ?? [];
+      if (!here.some((n) => baseName(n.name) === baseName(s.name))) mismatched.add(o.file);
+    } else if (o.relatedUsr !== undefined && r.includes('extendedBy')) {
+      extNominal.set(o.relatedUsr, o.usr);
+    } else if (o.relatedUsr !== undefined && r.includes('baseOf')) {
+      baseOfs.push(o);
+    }
+  }
+
   const fresh = new Set<string>();
   for (const f of files) {
     const unit = exact.unitDates.get(f);
     const mtime = mtimes.get(f);
-    if (unit !== undefined && mtime !== undefined && unit >= mtime) fresh.add(f);
+    if (unit === undefined || mtime === undefined || unit < mtime) continue;
+    if (mismatched.has(f) || parseErrors.has(f)) continue;
+    fresh.add(f);
   }
 
   // ---- utilidades sobre el grafo rápido
@@ -72,32 +142,38 @@ export async function mergeExact(
   };
 
   // ---- símbolos -> nodos
-  const syms = new Map<string, Sym>();
-  for (const s of exact.symbols) if (!syms.has(s.usr)) syms.set(s.usr, s);
-
-  /** Nombre calificado como lo arma la capa rápida (`Tipo.miembro`); las extensiones cortan la cadena. */
+  /**
+   * Nombre calificado como lo arma la capa rápida (`Outer.Inner.miembro`). Una extensión se
+   * reemplaza por el nombre calificado del tipo que extiende.
+   */
   const qualifiedOf = (s: Sym): string => {
     const parts = [s.name];
     const seen = new Set([s.usr]);
-    for (let p = s.parentUsr === undefined ? undefined : syms.get(s.parentUsr); p !== undefined; p = p.parentUsr === undefined ? undefined : syms.get(p.parentUsr)) {
-      if (seen.has(p.usr)) break;
+    for (let p = parentOf(s); p !== undefined && !seen.has(p.usr); p = parentOf(p)) {
       seen.add(p.usr);
+      if (p.kind === 'extension') {
+        const nominal = syms.get(extNominal.get(p.usr) ?? '');
+        if (nominal === undefined || seen.has(nominal.usr)) { parts.unshift(p.name); break; }
+        p = nominal;
+        seen.add(p.usr);
+      }
       parts.unshift(p.name);
-      if (p.kind === 'extension') break;
     }
     return parts.join('.');
   };
 
   /**
-   * Nodo rápido de un símbolo: mismo archivo y `nameLine == line` con tipo compatible y mismo nombre;
-   * si no hay (archivo editado después de indexar), el nodo con el mismo nombre calificado.
+   * Nodo rápido de un símbolo. En archivos frescos: misma línea (`nameLine == line`), tipo compatible
+   * y mismo nombre. En archivos no frescos las líneas del índice ya no valen: solo el nombre calificado.
    */
   const match = (s: Sym, ok: (n: GraphNode) => boolean): NodeId | undefined => {
-    const onLine = (byLine.get(`${s.file}\0${s.line}`) ?? []).filter(ok);
-    const exactName = onLine.find((n) => n.name === s.name);
-    if (exactName) return exactName.id;
-    const sameBase = onLine.filter((n) => baseName(n.name) === baseName(s.name));
-    if (sameBase.length === 1) return sameBase[0]!.id;
+    if (fresh.has(s.file)) {
+      const onLine = (byLine.get(`${s.file}\0${s.line}`) ?? []).filter(ok);
+      const exactName = onLine.find((n) => n.name === s.name);
+      if (exactName) return exactName.id;
+      const sameBase = onLine.filter((n) => baseName(n.name) === baseName(s.name));
+      if (sameBase.length === 1) return sameBase[0]!.id;
+    }
     const byQualified = fast.nodes.get(nodeId(s.file, qualifiedOf(s)));
     return byQualified && ok(byQualified) ? byQualified.id : undefined;
   };
@@ -105,45 +181,38 @@ export async function mergeExact(
   const typeNode = new Map<string, NodeId>(); // usr de tipo -> nodo
   const fnNode = new Map<string, NodeId>(); // usr de función -> nodo
   const initType = new Map<string, NodeId>(); // usr de init -> nodo del tipo que crea
-  let i = 0;
   for (const s of syms.values()) {
-    if (++i % BATCH === 0) await tick();
+    await step();
     if (!TYPE_KINDS.has(s.kind)) continue;
     const id = match(s, (n) => n.kind === 'type' && n.symbolKind !== 'extension');
     if (id !== undefined) typeNode.set(s.usr, id);
   }
   for (const s of syms.values()) {
-    if (++i % BATCH === 0) await tick();
+    await step();
     if (s.kind === 'constructor') {
+      const declared = s.parentUsr === undefined ? undefined : typeNode.get(s.parentUsr);
       const explicit = match(s, (n) => n.kind === 'function' && n.symbolKind === 'initializer');
-      const t = (explicit === undefined ? undefined : ownerType(explicit))
-        ?? (s.parentUsr === undefined ? undefined : typeNode.get(s.parentUsr));
+      const owner = explicit === undefined ? undefined : ownerType(explicit);
+      // Si el init y su tipo dicen cosas distintas, no se confirma nada.
+      if (owner !== undefined && declared !== undefined && owner !== declared) continue;
+      const t = owner ?? declared;
       if (t !== undefined) initType.set(s.usr, t);
     } else if (FUNCTION_KINDS.has(s.kind)) {
       // Accesores (`getter:x`) no tienen paréntesis o cuelgan de una propiedad: no son funciones del mapa.
-      const parent = s.parentUsr === undefined ? undefined : syms.get(s.parentUsr);
-      if (!s.name.includes('(') || (parent !== undefined && PROPERTY_KINDS.has(parent.kind))) continue;
+      if (isAccessor(s)) continue;
       const id = match(s, (n) => n.kind === 'function' && n.symbolKind === 'function');
       if (id !== undefined) fnNode.set(s.usr, id);
     }
   }
 
-  // ---- pre-pasada: extensiones -> tipo extendido, y supertipos (para reconocer super.init)
-  const extType = new Map<string, NodeId>();
-  const supers = new Map<NodeId, Set<NodeId>>();
-  const baseOfs: ExactOccurrence[] = [];
-  for (const o of exact.occurrences) {
-    if (++i % BATCH === 0) await tick();
-    if (o.relatedUsr === undefined) continue;
-    if (o.roles.includes('extendedBy')) {
-      const t = typeNode.get(o.usr);
-      if (t !== undefined) extType.set(o.relatedUsr, t);
-    } else if (o.roles.includes('baseOf')) {
-      baseOfs.push(o);
-    }
+  const extType = new Map<string, NodeId>(); // usr de extensión -> nodo del tipo extendido
+  for (const [ext, nominal] of extNominal) {
+    const t = typeNode.get(nominal);
+    if (t !== undefined) extType.set(ext, t);
   }
   const subtypeOf = (o: ExactOccurrence): NodeId | undefined =>
     o.relatedUsr === undefined ? undefined : (typeNode.get(o.relatedUsr) ?? extType.get(o.relatedUsr));
+  const supers = new Map<NodeId, Set<NodeId>>();
   for (const o of baseOfs) {
     const sub = subtypeOf(o);
     const base = typeNode.get(o.usr);
@@ -182,7 +251,7 @@ export async function mergeExact(
   };
 
   for (const o of exact.occurrences) {
-    if (++i % BATCH === 0) await tick();
+    await step();
     if (!fresh.has(o.file)) continue;
     const roles = o.roles;
     if (roles.includes('definition') || roles.includes('declaration') || roles.includes('implicit')) continue;
@@ -196,9 +265,9 @@ export async function mergeExact(
       continue;
     }
     if (roles.includes('call')) {
-      const created = initType.get(o.usr) ?? typeNode.get(o.usr);
       const called = fnNode.get(o.usr);
-      if (created === undefined && called === undefined) continue;
+      const created = initType.get(o.usr) ?? typeNode.get(o.usr);
+      if (called === undefined && created === undefined) continue;
       const from = originAt(o.file, o.line, o.containerUsr);
       if (from === undefined) continue;
       if (called !== undefined) { add(from, called, 'calls', o); continue; }

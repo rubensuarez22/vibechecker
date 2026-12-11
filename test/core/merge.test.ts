@@ -10,7 +10,7 @@ import type { ExactFacts, ExactOccurrence } from '../../src/lang/analyzer.js';
 import type { ExactSymbolEx } from '../../src/lang/swift/exactIndex.js';
 import { findHelper } from '../../src/lang/swift/exactIndex.js';
 import { swiftExact } from '../../src/lang/swift/index.js';
-import { mergeExact } from '../../src/core/merge.js';
+import { applyExact, mergeExact } from '../../src/core/merge.js';
 import type { Graph, GraphEdge, GraphNode } from '../../src/model/graph.js';
 import { edgeId } from '../../src/model/ids.js';
 import { basicGraph } from '../helpers/basicGraph.js';
@@ -347,7 +347,7 @@ describe('mergeExact (sintético)', () => {
 });
 
 describe('capa exacta no disponible', () => {
-  it.skipIf(!mac)('si el ayudante falla, load da unavailable y el grafo rápido queda intacto', async () => {
+  it.skipIf(!mac)('si el ayudante falla, applyExact conserva el grafo rápido y explica por qué', async () => {
     const { graph } = await basicGraph();
     const before = structuredClone(graph);
     const dir = await mkdtemp(join(tmpdir(), 'vc-merge-'));
@@ -357,11 +357,215 @@ describe('capa exacta no disponible', () => {
       const helper = join(dir, 'fake-helper');
       await writeFile(helper, '#!/bin/sh\necho "esto no es json"\n');
       await chmod(helper, 0o755);
-      const r = await swiftExact.load(proj, [], { home: dir, lib: '/fake/lib.dylib', helper });
-      expect((r as { unavailable: string }).unavailable).toMatch(/^El ayudante falló/);
+      const loaded = await swiftExact.load(proj, [], { home: dir, lib: '/fake/lib.dylib', helper });
+      const { graph: out, status } = await applyExact(graph, loaded, new Map());
+      expect(out).toBe(graph);
       expect(graph).toEqual(before);
+      expect(status.available).toBe(false);
+      expect(status.reason).toMatch(/^El ayudante falló: salida no válida/);
+      expect(status).toMatchObject({ indexedFiles: 0, staleFiles: 0 });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it('con hechos disponibles, applyExact es mergeExact', async () => {
+    const node: GraphNode = { id: 'A.swift#T', kind: 'type', name: 'T', parent: null, symbolKind: 'struct', file: 'A.swift', range: { startLine: 1, endLine: 1 }, nameLine: 1, origin: 'production' };
+    const g: Graph = { nodes: new Map([[node.id, node]]), edges: new Map() };
+    const facts: ExactFacts = { symbols: [], occurrences: [], unitDates: new Map([['A.swift', 10]]) };
+    const r = await applyExact(g, facts, new Map([['A.swift', 5]]));
+    expect(r.status).toEqual({ available: true, indexedFiles: 1, staleFiles: 0 });
+    expect(r.graph).not.toBe(g);
+  });
+});
+
+describe('mergeExact (índice viejo o que no coincide)', () => {
+  const A = 'A.swift';
+  const B = 'B.swift';
+  type K = GraphNode['kind'];
+  type SK = GraphNode['symbolKind'];
+  const N = (file: string, q: string, kind: K, sk: SK, s: number, e: number, parent: string | null, extra: Partial<GraphNode> = {}): GraphNode => ({
+    id: `${file}#${q}`, kind, symbolKind: sk, name: q.slice(q.lastIndexOf('.', q.includes('(') ? q.indexOf('(') : q.length) + 1),
+    parent, file, range: { startLine: s, endLine: e }, nameLine: s, origin: 'production', ...extra,
+  });
+  const G: GraphNode = { id: 'group:x', kind: 'group', name: 'x', parent: null, origin: 'production' };
+  const graphOf = (nodes: GraphNode[], edges: GraphEdge[] = []): Graph => ({
+    nodes: new Map([G, ...nodes].map((x) => [x.id, x])), edges: new Map(edges.map((x) => [x.id, x])),
+  });
+  const S = (usr: string, name: string, kind: string, file: string, line: number, extra: Partial<ExactSymbolEx> = {}): ExactSymbolEx =>
+    ({ usr, name, kind, file, line, ...extra });
+  const O = (usr: string, file: string, line: number, roles: string[], extra: Partial<ExactOccurrence> = {}): ExactOccurrence =>
+    ({ usr, file, line, roles, ...extra });
+  const vm = [N(A, 'VM', 'type', 'class', 1, 3, 'group:x'), N(A, 'VM.go()', 'function', 'function', 2, 2, `${A}#VM`)];
+  const vmSyms = [S('VM', 'VM', 'class', A, 1), S('VM.go', 'go()', 'instanceMethod', A, 2, { parentUsr: 'VM' })];
+  const ids = (g: Graph) => [...g.edges.values()].map((x) => `${x.id} ${x.confidence}`).sort();
+  // A fresco; B modificado después de indexar.
+  const staleB = new Map([[A, 50], [B, 200]]);
+  const units = new Map([[A, 100], [B, 100]]);
+
+  it('método en archivo viejo: otro método con el mismo nombre en la línea vieja no recibe la flecha', async () => {
+    // Al indexar B: Store{load} en 1-3, Cache{load} en 4-6. Ahora: Cache en 1-3, Store en 4-6.
+    const nodes = [...vm,
+      N(B, 'Cache', 'type', 'struct', 1, 3, 'group:x'), N(B, 'Cache.load()', 'function', 'function', 2, 2, `${B}#Cache`),
+      N(B, 'Store', 'type', 'struct', 4, 6, 'group:x'), N(B, 'Store.load()', 'function', 'function', 5, 5, `${B}#Store`)];
+    const facts: ExactFacts = {
+      symbols: [...vmSyms,
+        S('Store', 'Store', 'struct', B, 1), S('Store.load', 'load()', 'instanceMethod', B, 2, { parentUsr: 'Store' }),
+        S('Cache', 'Cache', 'struct', B, 4), S('Cache.load', 'load()', 'instanceMethod', B, 5, { parentUsr: 'Cache' })],
+      occurrences: [O('Cache.load', A, 2, ['reference', 'call', 'calledBy', 'containedBy'], { containerUsr: 'VM.go' })],
+      unitDates: units,
+    };
+    const { graph } = await mergeExact(graphOf(nodes), facts, staleB);
+    expect(ids(graph)).toEqual([`${edgeId(`${A}#VM.go()`, `${B}#Cache.load()`, 'calls')} confirmed`]);
+  });
+
+  it('init en archivo viejo: el init de otro tipo en la línea vieja no recibe la flecha', async () => {
+    // Al indexar B: Foo{init(id:)} en 1-3, Bar{init(name:)} en 4-6. Ahora al revés.
+    const nodes = [...vm,
+      N(B, 'Bar', 'type', 'struct', 1, 3, 'group:x'), N(B, 'Bar.init(name:)', 'function', 'initializer', 2, 2, `${B}#Bar`),
+      N(B, 'Foo', 'type', 'struct', 4, 6, 'group:x'), N(B, 'Foo.init(id:)', 'function', 'initializer', 5, 5, `${B}#Foo`)];
+    const facts: ExactFacts = {
+      symbols: [...vmSyms,
+        S('Foo', 'Foo', 'struct', B, 1), S('Foo.init', 'init(id:)', 'constructor', B, 2, { parentUsr: 'Foo' }),
+        S('Bar', 'Bar', 'struct', B, 4), S('Bar.init', 'init(name:)', 'constructor', B, 5, { parentUsr: 'Bar' })],
+      occurrences: [
+        O('Foo', A, 2, ['reference', 'containedBy'], { containerUsr: 'VM.go' }),
+        O('Foo.init', A, 2, ['reference', 'call', 'calledBy', 'containedBy'], { containerUsr: 'VM.go' }),
+      ],
+      unitDates: units,
+    };
+    const { graph } = await mergeExact(graphOf(nodes), facts, staleB);
+    expect(ids(graph)).toEqual([`${edgeId(`${A}#VM.go()`, `${B}#Foo`, 'creates')} confirmed`]);
+  });
+
+  it('tipos anidados con el mismo nombre en archivo viejo: se distinguen por nombre calificado', async () => {
+    // Al indexar B: P1{Item} en 1-3, P2{Item} en 4-6. Ahora P2 arriba y P1 abajo.
+    const nodes = [...vm,
+      N(B, 'P2', 'type', 'struct', 1, 3, 'group:x'), N(B, 'P2.Item', 'type', 'struct', 2, 2, `${B}#P2`),
+      N(B, 'P1', 'type', 'struct', 4, 6, 'group:x'), N(B, 'P1.Item', 'type', 'struct', 5, 5, `${B}#P1`)];
+    const facts: ExactFacts = {
+      symbols: [...vmSyms,
+        S('P1', 'P1', 'struct', B, 1), S('P1.Item', 'Item', 'struct', B, 2, { parentUsr: 'P1' }),
+        S('P2', 'P2', 'struct', B, 4), S('P2.Item', 'Item', 'struct', B, 5, { parentUsr: 'P2' })],
+      occurrences: [O('P1.Item', A, 2, ['reference', 'containedBy'], { containerUsr: 'VM.go' })],
+      unitDates: units,
+    };
+    const { graph } = await mergeExact(graphOf(nodes), facts, staleB);
+    expect(ids(graph)).toEqual([`${edgeId(`${A}#VM.go()`, `${B}#P1.Item`, 'uses')} confirmed`]);
+  });
+
+  it('miembro de `extension Outer.Inner` en archivo viejo: nombre calificado Outer.Inner.f()', async () => {
+    // B (viejo): 1 struct Outer { 2 struct Inner {} 3 }   C (viejo, f se movió de 2 a 4): extension Outer.Inner { func f() {} }
+    const C = 'C.swift';
+    const nodes = [...vm,
+      N(B, 'Outer', 'type', 'struct', 1, 3, 'group:x'), N(B, 'Outer.Inner', 'type', 'struct', 2, 2, `${B}#Outer`),
+      N(C, 'Outer.Inner.f()', 'function', 'function', 4, 4, `${B}#Outer.Inner`)];
+    const facts: ExactFacts = {
+      symbols: [...vmSyms,
+        S('Outer', 'Outer', 'struct', B, 1), S('Inner', 'Inner', 'struct', B, 2, { parentUsr: 'Outer' }),
+        S('ext', 'Inner', 'extension', C, 1), S('Inner.f', 'f()', 'instanceMethod', C, 2, { parentUsr: 'ext' })],
+      occurrences: [
+        O('Inner', C, 1, ['reference', 'extendedBy'], { relatedUsr: 'ext' }),
+        O('Inner.f', A, 2, ['reference', 'call', 'calledBy', 'containedBy'], { containerUsr: 'VM.go' }),
+      ],
+      unitDates: new Map([[A, 100], [B, 100], [C, 100]]),
+    };
+    const { graph } = await mergeExact(graphOf(nodes), facts, new Map([[A, 50], [B, 200], [C, 200]]));
+    expect(ids(graph)).toEqual([`${edgeId(`${A}#VM.go()`, `${C}#Outer.Inner.f()`, 'calls')} confirmed`]);
+  });
+
+  it('archivo con solo `extension Foo: P {}` (sin nodos) también se evalúa como fresco', async () => {
+    const nodes = [N(A, 'P', 'type', 'protocol', 1, 1, 'group:x'), N(A, 'Foo', 'type', 'struct', 2, 2, 'group:x')];
+    const fastEdge: GraphEdge = {
+      id: edgeId(`${A}#Foo`, `${A}#P`, 'implements'), from: `${A}#Foo`, to: `${A}#P`, kind: 'implements',
+      confidence: 'probable', evidence: { file: B, line: 1 },
+    };
+    const facts: ExactFacts = {
+      symbols: [S('P', 'P', 'protocol', A, 1), S('Foo', 'Foo', 'struct', A, 2), S('ext', 'Foo', 'extension', B, 1)],
+      occurrences: [
+        O('ext', B, 1, ['definition']),
+        O('Foo', B, 1, ['reference', 'extendedBy'], { relatedUsr: 'ext' }),
+        O('P', B, 1, ['reference', 'baseOf'], { relatedUsr: 'ext' }),
+      ],
+      unitDates: units,
+    };
+    const { graph, status } = await mergeExact(graphOf(nodes, [fastEdge]), facts, new Map([[A, 50], [B, 50]]));
+    expect(status).toEqual({ available: true, indexedFiles: 2, staleFiles: 0 });
+    expect(graph.edges.get(fastEdge.id)).toMatchObject({ confidence: 'confirmed', evidence: { file: B, line: 1 } });
+    expect(graph.edges.get(fastEdge.id)?.awaitingConfirmation).toBeUndefined();
+  });
+
+  // A: 1 class VM { 2 func go() { helper() } 3 func helper() {} 4 }  (fast nodes VM 1-4, go 2, helper 3)
+  const raceNodes = (helperLine: number, extra: Partial<GraphNode> = {}) => [
+    N(A, 'VM', 'type', 'class', 1, 5, 'group:x'),
+    N(A, 'VM.go()', 'function', 'function', 2, 2, `${A}#VM`),
+    N(A, 'VM.helper()', 'function', 'function', helperLine, helperLine, `${A}#VM`, extra),
+  ];
+  const raceFast: GraphEdge = {
+    id: edgeId(`${A}#VM.go()`, `${A}#VM.helper()`, 'calls'), from: `${A}#VM.go()`, to: `${A}#VM.helper()`, kind: 'calls',
+    confidence: 'probable', evidence: { file: A, line: 2 },
+  };
+  const raceFacts: ExactFacts = {
+    symbols: [...vmSyms, S('VM.helper', 'helper()', 'instanceMethod', A, 3, { parentUsr: 'VM' })],
+    occurrences: [
+      O('VM', A, 1, ['definition']),
+      O('VM.go', A, 2, ['definition', 'childOf']),
+      O('VM.helper', A, 2, ['reference', 'call', 'calledBy', 'containedBy'], { containerUsr: 'VM.go' }),
+      O('VM.helper', A, 3, ['definition', 'childOf']),
+    ],
+    unitDates: new Map([[A, 100]]),
+  };
+
+  it('R19: si una definición del índice no cae en un nodo con el mismo nombre en esa línea, el archivo no es fresco', async () => {
+    const ok = await mergeExact(graphOf(raceNodes(3), [raceFast]), raceFacts, new Map([[A, 50]]));
+    expect(ok.status).toEqual({ available: true, indexedFiles: 1, staleFiles: 0 });
+    expect(ok.graph.edges.get(raceFast.id)?.confidence).toBe('confirmed');
+    // El archivo se guardó con el mismo mtime pero helper() bajó a la línea 4: el índice es de otra versión.
+    const moved = await mergeExact(graphOf(raceNodes(4), [raceFast]), raceFacts, new Map([[A, 50]]));
+    expect(moved.status).toEqual({ available: true, indexedFiles: 0, staleFiles: 1 });
+    expect(moved.graph.edges.get(raceFast.id)).toMatchObject({ confidence: 'probable', awaitingConfirmation: true });
+  });
+
+  it('R19: un archivo con parseError nunca es fresco', async () => {
+    const r = await mergeExact(graphOf(raceNodes(3, { parseError: true }), [raceFast]), raceFacts, new Map([[A, 50]]));
+    expect(r.status).toEqual({ available: true, indexedFiles: 0, staleFiles: 1 });
+    expect(r.graph.edges.get(raceFast.id)).toMatchObject({ confidence: 'probable', awaitingConfirmation: true });
+  });
+
+  it('R19: accesores, implícitos, enum cases, typealias y extensiones no cuentan como definiciones a verificar', async () => {
+    const facts: ExactFacts = {
+      ...raceFacts,
+      symbols: [...raceFacts.symbols,
+        S('VM.init', 'init()', 'constructor', A, 1, { parentUsr: 'VM', implicit: true }),
+        S('get', 'getter:x', 'instanceMethod', A, 4, { parentUsr: 'VM' }),
+        S('sub', 'subscript(_:)', 'instanceProperty', A, 4, { parentUsr: 'VM' }),
+        S('case', 'a', 'enumConstant', A, 4), S('alias', 'T', 'typealias', A, 1), S('e', 'VM', 'extension', A, 5)],
+      occurrences: [...raceFacts.occurrences,
+        O('VM.init', A, 1, ['definition', 'implicit', 'childOf']),
+        O('get', A, 4, ['definition', 'childOf', 'accessorOf']),
+        O('sub', A, 4, ['definition', 'childOf']),
+        O('case', A, 4, ['definition', 'childOf']),
+        O('alias', A, 1, ['definition', 'childOf']),
+        O('e', A, 5, ['definition'])],
+    };
+    const r = await mergeExact(graphOf(raceNodes(3), [raceFast]), facts, new Map([[A, 50]]));
+    expect(r.status).toEqual({ available: true, indexedFiles: 1, staleFiles: 0 });
+  });
+
+  it('más de 2 000 ocurrencias: cede el bucle de eventos y el resultado es completo', async () => {
+    const n = 5000;
+    const nodes = [N(A, 'VM', 'type', 'class', 1, n + 2, 'group:x'), N(A, 'VM.go()', 'function', 'function', 2, 2, `${A}#VM`)];
+    const symbols = [...vmSyms];
+    const occurrences: ExactOccurrence[] = [];
+    for (let i = 0; i < n; i++) {
+      nodes.push(N(A, `VM.f${i}()`, 'function', 'function', 3 + i, 3 + i, `${A}#VM`));
+      symbols.push(S(`f${i}`, `f${i}()`, 'instanceMethod', A, 3 + i, { parentUsr: 'VM' }));
+      occurrences.push(O(`f${i}`, A, 2, ['reference', 'call', 'calledBy', 'containedBy'], { containerUsr: 'VM.go' }));
+    }
+    let ticked = false;
+    setImmediate(() => { ticked = true; });
+    const { graph } = await mergeExact(graphOf(nodes), { symbols, occurrences, unitDates: new Map([[A, 100]]) }, new Map([[A, 50]]));
+    expect(ticked).toBe(true);
+    expect(graph.edges.size).toBe(n);
   });
 });

@@ -1,0 +1,151 @@
+// Foto del proyecto que consume la web y las diferencias (patches) entre dos fotos.
+// Sin dependencias de Node: la web usa applyPatch en el navegador.
+import type { ExactStatus } from '../lang/analyzer.js';
+import type { GraphEdge, GraphNode, NodeId } from '../model/graph.js';
+import type { VibeConfig } from './config.js';
+import type { NodeMetrics } from './metrics.js';
+import type { Violation } from './rules.js';
+
+export type ChangeKind = 'added' | 'removed' | 'modified';
+
+export interface ProjectSnapshot {
+  root: string;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  metrics: Record<NodeId, NodeMetrics>;
+  violations: Violation[];
+  cycles: NodeId[][];
+  sessionChanges: Record<NodeId, ChangeKind>;
+  exact: ExactStatus;
+  branch: string | null;
+  config: VibeConfig;
+  skippedFiles: { file: string; reason: string }[];
+  /** Nodos de la línea base que ya no existen; parent = ancestro vivo más cercano. */
+  ghosts: GraphNode[];
+}
+
+/**
+ * Nodos, aristas y métricas van como diferencia; lo demás (pequeño) va completo.
+ * `config` y `skippedFiles` solo vienen cuando cambiaron.
+ */
+export interface SnapshotPatch {
+  upsertNodes: GraphNode[];
+  removeNodes: NodeId[];
+  upsertEdges: GraphEdge[];
+  removeEdges: string[];
+  /** Métricas nuevas o cambiadas; las de `removeNodes` se borran. */
+  metrics: Record<NodeId, NodeMetrics>;
+  violations: Violation[];
+  cycles: NodeId[][];
+  sessionChanges: Record<NodeId, ChangeKind>;
+  exact: ExactStatus;
+  branch: string | null;
+  ghosts: GraphNode[];
+  config?: VibeConfig;
+  skippedFiles?: { file: string; reason: string }[];
+}
+
+/** Igualdad estructural de valores JSON; una propiedad `undefined` cuenta como ausente. */
+export function same(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!same(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const x = a as Record<string, unknown>;
+  const y = b as Record<string, unknown>;
+  const kx = Object.keys(x).filter((k) => x[k] !== undefined);
+  const ky = Object.keys(y).filter((k) => y[k] !== undefined);
+  if (kx.length !== ky.length) return false;
+  return kx.every((k) => same(x[k], y[k]));
+}
+
+const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const byId = <T extends { id: string }>(xs: Iterable<T>): T[] => [...xs].sort((a, b) => cmp(a.id, b.id));
+
+/** Orden canónico: nodos, aristas y fantasmas por id. */
+export function normalizeSnapshot(s: ProjectSnapshot): ProjectSnapshot {
+  return { ...s, nodes: byId(s.nodes), edges: byId(s.edges), ghosts: byId(s.ghosts) };
+}
+
+function diffById<T extends { id: string }>(a: readonly T[], b: readonly T[]): { upsert: T[]; remove: string[] } {
+  const before = new Map(a.map((x) => [x.id, x]));
+  const after = new Set<string>();
+  const upsert: T[] = [];
+  for (const x of b) {
+    after.add(x.id);
+    const old = before.get(x.id);
+    if (old === undefined || !same(old, x)) upsert.push(x);
+  }
+  const remove = [...before.keys()].filter((id) => !after.has(id));
+  return { upsert: byId(upsert), remove: remove.sort(cmp) };
+}
+
+export function diffSnapshots(a: ProjectSnapshot, b: ProjectSnapshot): SnapshotPatch {
+  const nodes = diffById(a.nodes, b.nodes);
+  const edges = diffById(a.edges, b.edges);
+  const metrics: Record<NodeId, NodeMetrics> = {};
+  for (const [id, m] of Object.entries(b.metrics)) {
+    const old = a.metrics[id];
+    if (old === undefined || !same(old, m)) metrics[id] = m;
+  }
+  const p: SnapshotPatch = {
+    upsertNodes: nodes.upsert,
+    removeNodes: nodes.remove,
+    upsertEdges: edges.upsert,
+    removeEdges: edges.remove,
+    metrics,
+    violations: b.violations,
+    cycles: b.cycles,
+    sessionChanges: b.sessionChanges,
+    exact: b.exact,
+    branch: b.branch,
+    ghosts: byId(b.ghosts),
+  };
+  if (!same(a.config, b.config)) p.config = b.config;
+  if (!same(a.skippedFiles, b.skippedFiles)) p.skippedFiles = b.skippedFiles;
+  return p;
+}
+
+export function applyPatch(a: ProjectSnapshot, p: SnapshotPatch): ProjectSnapshot {
+  const nodes = new Map(a.nodes.map((n) => [n.id, n]));
+  for (const id of p.removeNodes) nodes.delete(id);
+  for (const n of p.upsertNodes) nodes.set(n.id, n);
+  const edges = new Map(a.edges.map((e) => [e.id, e]));
+  for (const id of p.removeEdges) edges.delete(id);
+  for (const e of p.upsertEdges) edges.set(e.id, e);
+  const metrics: Record<NodeId, NodeMetrics> = { ...a.metrics };
+  for (const id of p.removeNodes) delete metrics[id];
+  Object.assign(metrics, p.metrics);
+  return {
+    root: a.root,
+    nodes: byId(nodes.values()),
+    edges: byId(edges.values()),
+    metrics,
+    violations: p.violations,
+    cycles: p.cycles,
+    sessionChanges: p.sessionChanges,
+    exact: p.exact,
+    branch: p.branch,
+    config: p.config ?? a.config,
+    skippedFiles: p.skippedFiles ?? a.skippedFiles,
+    ghosts: byId(p.ghosts),
+  };
+}
+
+/** Un patch que no cambia nada respecto de `a` (no hace falta emitirlo). */
+export function isEmptyPatch(a: ProjectSnapshot, p: SnapshotPatch): boolean {
+  return p.upsertNodes.length === 0 && p.removeNodes.length === 0
+    && p.upsertEdges.length === 0 && p.removeEdges.length === 0
+    && Object.keys(p.metrics).length === 0
+    && p.config === undefined && p.skippedFiles === undefined
+    && a.branch === p.branch
+    && same(a.violations, p.violations)
+    && same(a.cycles, p.cycles)
+    && same(a.sessionChanges, p.sessionChanges)
+    && same(a.exact, p.exact)
+    && same(byId(a.ghosts), p.ghosts);
+}

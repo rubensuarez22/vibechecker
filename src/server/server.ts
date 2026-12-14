@@ -12,7 +12,7 @@ import { defaultExecutor, openInEditor, type Executor } from './openInEditor.js'
 
 const MAX_BODY = 64 * 1024;
 const COOKIE_PREFIX = 'vc_key_'; // las cookies ignoran el puerto: un nombre por instancia
-const GLOB_CHARS = /[*?[\]{}!]/;
+const GLOB_CHARS = /[*?[\]{}!()|+@\\]/;
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -129,10 +129,6 @@ export async function startServer(
 
     if (method === 'GET') {
       if (path === '/api/snapshot') return send(res, 200, session.snapshot(), headers);
-      if (viaUrl && (path === '/' || path === '/index.html')) {
-        // saca la llave de la barra de direcciones; la cookie ya la lleva
-        return send(res, 303, undefined, { ...headers, location: '/' });
-      }
       if (path === '/' || path === '/index.html') {
         for (const [k, v] of Object.entries(headers)) res.setHeader(k, v);
         return serveStatic(res, '/index.html');

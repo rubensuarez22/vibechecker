@@ -44,10 +44,14 @@ async function main(): Promise<void> {
   const stop = (): void => {
     if (stopping) process.exit(130); // segundo Ctrl-C: salida forzada
     stopping = true;
+    let code = 0;
     void server.close()
       .then(() => session.close())
-      .catch((e: unknown) => console.error(`vibechecker: error al cerrar: ${e instanceof Error ? e.message : String(e)}`))
-      .finally(() => process.exit(0));
+      .catch((e: unknown) => {
+        code = 1;
+        console.error(`vibechecker: error al cerrar: ${e instanceof Error ? e.message : String(e)}`);
+      })
+      .finally(() => process.exit(code));
   };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);

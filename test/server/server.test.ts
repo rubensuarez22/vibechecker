@@ -86,12 +86,9 @@ describe('server', () => {
   });
 
   it('serves index.html and assets with content types', async () => {
-    const redirect = await fetch(q('/'), { redirect: 'manual' });
-    expect(redirect.status).toBe(303);
-    expect(redirect.headers.get('location')).toBe('/');
-    expect(redirect.headers.get('set-cookie')).toContain('HttpOnly');
-    const idx = await fetch(`${base()}/`, { headers: cookieHeader() });
+    const idx = await fetch(q('/'), { redirect: 'manual' });
     expect(idx.status).toBe(200);
+    expect(idx.headers.get('set-cookie')).toContain('HttpOnly');
     expect(idx.headers.get('content-type')).toContain('text/html');
     expect(await idx.text()).toContain('<title>vc</title>');
     const js = await fetch(q('/assets/app.js'), { headers: cookieHeader() });
@@ -181,7 +178,6 @@ describe('server', () => {
     expect((await new Promise<Error>((ok) => wrong.on('error', ok))).message).toContain('403');
     const good = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: cookieHeader() });
     await new Promise((ok) => good.once('open', ok));
-    const got = new Promise<{ type: string }>((ok) => good.once('message', (d) => ok(JSON.parse(String(d)))));
     good.send('{"type":"hack"}');
     good.send('x'.repeat(5000)); // over maxPayload: that socket is closed, the server lives
     await new Promise((ok) => good.once('close', ok));
@@ -191,7 +187,6 @@ describe('server', () => {
     await writeFile(join(proj, ORDER), 'struct Order {\n    func zzz() {}\n}\n');
     await session.fileChanged(ORDER);
     expect((await next).type).toBe('patch');
-    void got;
     again.close();
   });
 
@@ -243,6 +238,7 @@ describe('server', () => {
     expect((await post('/api/layers', { folder: 'Sources/**', layerId: 'domain' })).status).toBe(400);
     expect((await post('/api/layers', { folder: 'Sources/{a,b}', layerId: 'domain' })).status).toBe(400);
     expect((await post('/api/layers', { folder: '!x', layerId: 'domain' })).status).toBe(400);
+    for (const f of ['@(a|b)', 'a+(b)', 'a\\b']) expect((await post('/api/layers', { folder: f, layerId: 'domain' })).status).toBe(400);
     const spy = vi.spyOn(session, 'assignLayer').mockResolvedValue(undefined);
     expect((await post('/api/layers', { folder: 'Sources/./Basic//Domain/', layerId: 'domain' })).status).toBe(204);
     expect(spy).toHaveBeenCalledWith('Sources/Basic/Domain', 'domain');

@@ -5,10 +5,11 @@ import type { Dirent, Stats } from 'node:fs';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { ExactFacts, ExactStatus, FastAnalyzer, FileFacts } from '../lang/analyzer.js';
-import { findIndexStore } from '../lang/swift/exactIndex.js';
+import { findIndexStore, type ExactLoadOptions } from '../lang/swift/exactIndex.js';
 import { loadSwiftFast, swiftExact } from '../lang/swift/index.js';
 import { loadTargetMap, type TargetMap } from '../lang/swift/targets.js';
 import type { Graph, GraphEdge, GraphNode, NodeId, SourceRange } from '../model/graph.js';
+import { edgeId } from '../model/ids.js';
 import { assignFolderToLayer, CONFIG_FILE, loadConfig, saveConfig, type VibeConfig } from './config.js';
 import { buildResolveContext } from './context.js';
 import { findCycles } from './cycles.js';
@@ -24,6 +25,8 @@ import {
 const IGNORED_DIRS = new Set(['.git', '.build', 'DerivedData', 'node_modules', 'Pods']);
 const WATCH_DEBOUNCE_MS = 100;
 const INDEX_DEBOUNCE_MS = 2000;
+/** Sin almacén de índice conocido, se vuelve a buscar cada tanto (también tras guardar). */
+const INDEX_POLL_MS = 10_000;
 
 const EXACT_DISABLED = 'Capa exacta desactivada';
 const EXACT_PENDING = 'Leyendo el índice del compilador…';
@@ -54,8 +57,25 @@ interface Baseline { nodes: Map<NodeId, GraphNode>; hashes: Map<NodeId, string> 
 
 type BranchEvent = { from: string | null; to: string | null };
 
+export interface SessionOptions {
+  watch?: boolean;
+  exact?: boolean;
+  /** Para pruebas: opciones de `swiftExact.load` y `findIndexStore` (home, helper, lib…). */
+  exactOptions?: Omit<ExactLoadOptions, 'signal'>;
+  /** Para pruebas: tiempos en ms. */
+  timing?: { watchDebounceMs?: number; indexDebounceMs?: number; indexPollMs?: number };
+}
+
+const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/** Hechos vacíos de un archivo que no se pudo analizar. */
+const failedFacts = (file: string): FileFacts =>
+  ({ file, decls: [], refs: [], stats: [], imports: [], debugRanges: [], parseError: true });
+
 const toPosix = (p: string): string => p.split(sep).join('/');
-const ignoredRel = (rel: string): boolean => rel.split('/').some((seg) => IGNORED_DIRS.has(seg));
+/** Una misma regla para el recorrido, `fileChanged` y el vigilante: carpetas ignoradas y ocultas. */
+const ignoredRel = (rel: string): boolean =>
+  rel.split('/').some((seg) => IGNORED_DIRS.has(seg) || seg.startsWith('.'));
 
 function hashRange(e: FileEntry, r: SourceRange): string {
   const key = `${r.startLine}:${r.endLine}`;
@@ -110,13 +130,20 @@ export class ProjectSession {
 
   private chain: Promise<void> = Promise.resolve();
   private readonly dirty = new Set<string>();
+  private readonly watchDirty = new Set<string>();
   private flushPending: Promise<void> | undefined;
   private exactRun: Promise<void> | undefined;
   private exactAgain = false;
+  private readonly abort = new AbortController();
 
   private readonly watchers: FSWatcher[] = [];
   private readonly timers = new Map<string, NodeJS.Timeout>();
-  private indexWatched = false;
+  /** Almacén de índice vigilado (null = aún no hay). */
+  private store: string | null = null;
+  private indexWatcher: FSWatcher | undefined;
+  private arming: Promise<void> | undefined;
+  private lastLocate = 0;
+  private poll: NodeJS.Timeout | undefined;
   private closed = false;
 
   private constructor(
@@ -127,16 +154,22 @@ export class ProjectSession {
     private readonly head: string | null,
     private readonly exactEnabled: boolean,
     private readonly watching: boolean,
+    private readonly exactOptions: Omit<ExactLoadOptions, 'signal'>,
+    private readonly timing: { watchDebounceMs: number; indexDebounceMs: number; indexPollMs: number },
   ) {
     this.config = config.config;
     this.configError = config.warning;
   }
 
-  static async open(root: string, opts: { watch?: boolean; exact?: boolean } = {}): Promise<ProjectSession> {
+  static async open(root: string, opts: SessionOptions = {}): Promise<ProjectSession> {
     const abs = resolve(root);
     const [fast, targets, cfg, head] = await Promise.all([loadSwiftFast(), loadTargetMap(abs), loadConfig(abs), locateHead(abs)]);
     if (cfg.warning) console.warn(`vibechecker: ${cfg.warning}`);
-    const s = new ProjectSession(abs, fast, targets, cfg, head, opts.exact ?? true, opts.watch ?? true);
+    const s = new ProjectSession(abs, fast, targets, cfg, head, opts.exact ?? true, opts.watch ?? true, opts.exactOptions ?? {}, {
+      watchDebounceMs: opts.timing?.watchDebounceMs ?? WATCH_DEBOUNCE_MS,
+      indexDebounceMs: opts.timing?.indexDebounceMs ?? INDEX_DEBOUNCE_MS,
+      indexPollMs: opts.timing?.indexPollMs ?? INDEX_POLL_MS,
+    });
     s.branch = await readBranch(head);
     const ready = s.watching ? s.startWatchers() : Promise.resolve();
     try {
@@ -151,7 +184,7 @@ export class ProjectSession {
       await s.close();
       throw e;
     }
-    if (s.exactEnabled) void s.refreshExact();
+    if (s.exactEnabled) void s.refreshExact().catch(() => {}); // nunca rechaza; por si acaso
     return s;
   }
 
@@ -173,8 +206,13 @@ export class ProjectSession {
   fileChanged(relFile: string): Promise<void> {
     if (this.closed) return Promise.resolve();
     const rel = toPosix(isAbsolute(relFile) ? relative(this.root, relFile) : relFile).replace(/^\.\/|\/+$/g, '');
-    if (rel.startsWith('..')) return Promise.resolve();
+    if (rel === '..' || rel.startsWith('../')) return Promise.resolve();
     this.dirty.add(rel);
+    return this.flush();
+  }
+
+  /** Un solo recálculo para todo lo que esté en `dirty` cuando arranque. */
+  private flush(): Promise<void> {
     this.flushPending ??= this.enqueue(async () => {
       this.flushPending = undefined;
       const paths = [...this.dirty];
@@ -200,16 +238,22 @@ export class ProjectSession {
           const files = [...this.files].filter(([, e]) => !e.facts.skipped).map(([f]) => f);
           let loaded: Loaded;
           try {
-            loaded = await swiftExact.load(this.root, files);
+            loaded = await swiftExact.load(this.root, files, { ...this.exactOptions, signal: this.abort.signal });
           } catch (e) {
-            loaded = { unavailable: `El ayudante falló: ${e instanceof Error ? e.message : String(e)}` };
+            loaded = { unavailable: `El ayudante falló: ${message(e)}` };
           }
           if (this.closed) return;
-          await this.enqueue(async () => {
-            this.loaded = loaded;
-            await this.recomputeAndPublish();
-          });
-          if (this.watching && !this.indexWatched && !this.closed) await this.watchIndex();
+          try {
+            await this.enqueue(async () => {
+              this.loaded = loaded;
+              await this.recomputeAndPublish();
+            });
+          } catch (e) {
+            // p. ej. resolve tronó: se intenta de nuevo con el siguiente cambio
+            console.warn(`vibechecker: no se pudo recalcular con la capa exacta: ${message(e)}`);
+          }
+          // Si el índice no se pudo usar, un almacén recién encontrado merece otra lectura.
+          await this.armIndex('unavailable' in loaded);
         } while (this.exactAgain && !this.closed);
       } finally {
         this.exactRun = undefined;
@@ -220,6 +264,7 @@ export class ProjectSession {
 
   /** Toma la foto actual como nueva línea base. */
   resetBaseline(): Promise<void> {
+    if (this.closed) return Promise.resolve();
     return this.enqueue(async () => {
       this.takeBaseline();
       this.publish();
@@ -228,6 +273,7 @@ export class ProjectSession {
 
   /** Asigna una carpeta a una capa, guarda `.vibechecker.json` y recalcula. */
   assignLayer(folder: string, layerId: string): Promise<void> {
+    if (this.closed) return Promise.reject(new Error('La sesión está cerrada: no se guardó la capa'));
     return this.enqueue(async () => {
       if (this.configError !== undefined) {
         throw new Error(`No se guardó la capa: ${CONFIG_FILE} tiene un problema y no se va a sobrescribir. ${this.configError}`);
@@ -242,15 +288,20 @@ export class ProjectSession {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.abort.abort(); // corta al ayudante si está corriendo
     for (const t of this.timers.values()) clearTimeout(t);
     this.timers.clear();
+    if (this.poll) clearInterval(this.poll);
+    this.poll = undefined;
     await Promise.all(this.watchers.splice(0).map((w) => w.close()));
     this.listeners.clear();
     this.branchListeners.clear();
     await this.chain;
     await this.exactRun;
-    // por si watchIndex alcanzó a crear un vigilante mientras se cerraba
+    await this.arming;
+    // por si armIndex alcanzó a crear un vigilante mientras se cerraba
     await Promise.all(this.watchers.splice(0).map((w) => w.close()));
+    this.indexWatcher = undefined;
   }
 
   // ---------------------------------------------------------------- cola
@@ -275,13 +326,13 @@ export class ProjectSession {
         return;
       }
       for (const e of entries) {
-        if (e.name.startsWith('.') || IGNORED_DIRS.has(e.name)) continue;
         const p = dir ? `${dir}/${e.name}` : e.name;
+        if (ignoredRel(e.name)) continue;
         if (e.isDirectory()) await walk(p);
         else if (e.isFile() && this.wanted(p)) out.push(p);
       }
     };
-    await walk(rel);
+    if (!ignoredRel(rel)) await walk(rel);
     return out.sort();
   }
 
@@ -306,7 +357,7 @@ export class ProjectSession {
     try {
       facts = this.fast.analyzeFile(rel, source);
     } catch {
-      facts = { file: rel, decls: [], refs: [], stats: [], imports: [], debugRanges: [], parseError: true };
+      facts = failedFacts(rel); // analyzeFile ya atrapa sus propios fallos; esto es por si acaso
     }
     const prev = this.files.get(rel);
     const meta = { mtimeMs: st.mtimeMs, size: st.size };
@@ -321,7 +372,7 @@ export class ProjectSession {
 
   /** Sincroniza un archivo o carpeta con el disco. Devuelve si algo cambió. */
   private async sync(rel: string): Promise<boolean> {
-    if (ignoredRel(rel) || rel.split('/').some((s) => s === '..')) return false;
+    if (ignoredRel(rel)) return false;
     const st = await stat(join(this.root, rel)).catch(() => null);
     let changed = false;
     if (st?.isDirectory()) {
@@ -357,9 +408,17 @@ export class ProjectSession {
     else {
       // Cada recálculo vuelve a aplicar el índice con los mtimes actuales: una arista confirmada
       // nunca sobrevive a un cambio del archivo.
-      const merged = await applyExact(fastGraph, this.loaded, await this.mtimes());
-      graph = merged.graph;
-      exact = merged.status;
+      try {
+        const merged = await applyExact(fastGraph, this.loaded, await this.mtimes());
+        graph = merged.graph;
+        exact = merged.status;
+      } catch (e) {
+        // Se descartan los hechos exactos: los recálculos siguientes no vuelven a tronar con ellos.
+        const reason = `La capa exacta falló: ${message(e)}`;
+        console.warn(`vibechecker: ${reason}`);
+        this.loaded = { unavailable: reason };
+        exact = { available: false, reason, indexedFiles: 0, staleFiles: 0 };
+      }
     }
     graph = { nodes: graph.nodes, edges: livingEdges(graph) };
 
@@ -469,7 +528,7 @@ export class ProjectSession {
 
   /** Vigila el proyecto y `.git/HEAD`. Resuelve cuando el vigilante del proyecto está listo. */
   private startWatchers(): Promise<void> {
-    const onError = (e: unknown) => console.warn(`vibechecker: error del vigilante: ${e instanceof Error ? e.message : String(e)}`);
+    const onError = (e: unknown) => console.warn(`vibechecker: error del vigilante: ${message(e)}`);
     const project = watch(this.root, {
       ignoreInitial: true,
       ignored: (p: string) => ignoredRel(toPosix(relative(this.root, p))),
@@ -479,21 +538,31 @@ export class ProjectSession {
       const rel = toPosix(relative(this.root, p));
       const isDir = event === 'addDir' || event === 'unlinkDir';
       if (!isDir && !rel.endsWith('.swift')) return;
-      this.debounce(`file:${rel}`, WATCH_DEBOUNCE_MS, () => { void this.fileChanged(rel).catch(onError); });
+      // Un solo retraso para toda la ráfaga: un recálculo por ráfaga, no uno por archivo.
+      this.watchDirty.add(rel);
+      this.debounce('watch', this.timing.watchDebounceMs, () => {
+        for (const f of this.watchDirty) this.dirty.add(f);
+        this.watchDirty.clear();
+        void this.flush().catch(onError);
+        // Sin almacén conocido, guardar también es buen momento para volver a buscarlo.
+        if (this.exactEnabled && this.store === null && Date.now() - this.lastLocate > 2000) void this.armIndex(true);
+      });
     });
     project.on('error', onError);
 
     if (this.head !== null) {
       const head = watch(this.head, { ignoreInitial: true });
       this.watchers.push(head);
-      head.on('all', () => this.debounce('head', WATCH_DEBOUNCE_MS, () => { void this.checkBranch().catch(onError); }));
+      head.on('all', () => this.debounce('head', this.timing.watchDebounceMs, () => { void this.checkBranch().catch(onError); }));
       head.on('error', onError);
     }
     return new Promise((r) => project.once('ready', () => r()));
   }
 
   private checkBranch(): Promise<void> {
+    if (this.closed) return Promise.resolve();
     return this.enqueue(async () => {
+      if (this.closed) return;
       const to = await readBranch(this.head);
       if (to === this.branch) return;
       const from = this.branch;
@@ -509,29 +578,87 @@ export class ProjectSession {
     });
   }
 
-  /** Vigila las unidades del índice; un build nuevo dispara refreshExact (2 s después). */
-  private async watchIndex(): Promise<void> {
-    const store = await findIndexStore(this.root).catch(() => null);
-    if (store === null || this.closed || this.indexWatched) return;
-    const units = join(store, 'v5', 'units');
-    const target = (await stat(units).then((s) => s.isDirectory(), () => false)) ? units : store;
-    if (this.closed || this.indexWatched) return;
-    this.indexWatched = true;
-    const w = watch(target, { ignoreInitial: true, depth: 0 });
-    this.watchers.push(w);
-    w.on('all', () => this.debounce('index', INDEX_DEBOUNCE_MS, () => { void this.refreshExact(); }));
-    w.on('error', () => { /* el índice puede desaparecer al limpiar el build */ });
+  /**
+   * Localiza el almacén del índice (como findIndexStore) y mueve el vigilante si cambió.
+   * Mientras no haya almacén, se reintenta cada `indexPollMs`. Un build nuevo, o un almacén que
+   * aparece o desaparece (Clean Build Folder), dispara refreshExact tras `indexDebounceMs`.
+   * `refreshOnChange`: si el almacén cambió, pedir otra lectura del índice.
+   */
+  private armIndex(refreshOnChange: boolean): Promise<void> {
+    if (!this.watching || !this.exactEnabled || this.closed) return Promise.resolve();
+    this.arming ??= (async () => {
+      this.lastLocate = Date.now();
+      const home = this.exactOptions.home;
+      const store = await findIndexStore(this.root, home === undefined ? {} : { home }).catch(() => null);
+      if (this.closed) return;
+      if (store !== this.store) {
+        const old = this.indexWatcher;
+        this.indexWatcher = undefined;
+        this.store = store;
+        if (old) {
+          this.watchers.splice(this.watchers.indexOf(old), 1);
+          await old.close();
+        }
+        if (store !== null && !this.closed) {
+          // depth 2: <store>/v5/units/* (los records quedan fuera)
+          const w = watch(store, { ignoreInitial: true, depth: 2 });
+          this.indexWatcher = w;
+          this.watchers.push(w);
+          w.on('all', () => this.indexChanged());
+          w.on('error', () => this.indexChanged()); // p. ej. el almacén se borró
+        }
+        if (refreshOnChange && store !== null) this.indexChanged();
+      }
+      if (this.store === null && this.poll === undefined && !this.closed) {
+        this.poll = setInterval(() => { void this.armIndex(true); }, this.timing.indexPollMs);
+        this.poll.unref();
+      } else if (this.store !== null && this.poll !== undefined) {
+        clearInterval(this.poll);
+        this.poll = undefined;
+      }
+    })().finally(() => { this.arming = undefined; });
+    return this.arming;
+  }
+
+  private indexChanged(): void {
+    this.debounce('index', this.timing.indexDebounceMs, () => { void this.refreshExact(); });
   }
 }
 
-/** Sin aristas colgantes: ambos extremos vivos y candidatas solo entre nodos vivos. */
-function livingEdges(g: Graph): Map<string, GraphEdge> {
+/**
+ * Sin aristas colgantes: ambos extremos vivos y candidatas solo entre nodos vivos. Una ambigua
+ * con una sola candidata viva pasa a probable hacia ella; sin candidatas vivas, se descarta.
+ * Las listas de candidatas se comparten (y están congeladas): se revisan una vez por lista.
+ */
+export function livingEdges(g: Graph): Map<string, GraphEdge> {
+  const alive = new Map<readonly NodeId[], NodeId[] | null>(); // null = todas vivas
   const out = new Map<string, GraphEdge>();
   for (const [id, e] of g.edges) {
-    if (!g.nodes.has(e.from) || !g.nodes.has(e.to)) continue;
-    if (e.candidates && !e.candidates.every((c) => g.nodes.has(c))) {
-      out.set(id, { ...e, candidates: e.candidates.filter((c) => g.nodes.has(c)) });
-    } else out.set(id, e);
+    if (!g.nodes.has(e.from)) continue;
+    const cands = e.candidates;
+    if (cands === undefined) {
+      if (g.nodes.has(e.to)) out.set(id, e);
+      continue;
+    }
+    let living = alive.get(cands);
+    if (living === undefined) {
+      living = cands.every((c) => g.nodes.has(c)) ? null : cands.filter((c) => g.nodes.has(c));
+      alive.set(cands, living);
+    }
+    if (living === null && g.nodes.has(e.to)) {
+      out.set(id, e);
+      continue;
+    }
+    const list = living ?? cands;
+    if (list.length === 0) continue;
+    const to = list.includes(e.to) ? e.to : list[0]!;
+    const { candidates: _drop, ...rest } = e;
+    const next: GraphEdge = list.length === 1
+      ? { ...rest, id: edgeId(e.from, to, e.kind), to, confidence: e.confidence === 'ambiguous' ? 'probable' : e.confidence }
+      : { ...rest, id: edgeId(e.from, to, e.kind), to, candidates: [...list] };
+    // si ya hay una arista con ese id, se queda la que existe
+    if (next.id !== id && (g.edges.has(next.id) || out.has(next.id))) continue;
+    out.set(next.id, next);
   }
   return out;
 }

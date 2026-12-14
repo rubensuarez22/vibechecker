@@ -26,6 +26,8 @@ export interface ExactLoadOptions {
   tmpDir?: string;
   /** Longitud máxima de una línea de salida (bytes); por defecto 8 MiB. */
   maxLineBytes?: number;
+  /** Al abortarse, se mata al ayudante y la carga devuelve `unavailable`. */
+  signal?: AbortSignal;
 }
 
 const HELPER_NAME = 'vibechecker-swift-index';
@@ -149,6 +151,7 @@ async function runHelper(
   toRel: (abs: string) => string | null,
   timeoutMs: number,
   maxLine: number,
+  signal?: AbortSignal,
 ): Promise<ExactFacts> {
   const symbols: ExactSymbolEx[] = [];
   const occurrences: ExactOccurrence[] = [];
@@ -223,6 +226,13 @@ async function runHelper(
     timedOut = true;
     child.kill('SIGKILL');
   }, timeoutMs);
+  let aborted = false;
+  const onAbort = (): void => {
+    aborted = true;
+    child.kill('SIGKILL');
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+  if (signal?.aborted) onAbort();
 
   const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((res, rej) => {
     child.once('error', rej);
@@ -267,6 +277,7 @@ async function runHelper(
     } catch (e) {
       throw new HelperError(e instanceof Error ? e.message : String(e));
     }
+    if (aborted) throw new HelperError('cancelado');
     if (timedOut) throw new HelperError(`tardó más de ${Math.round(timeoutMs / 100) / 10} s`);
     if (parseError) throw parseError;
     if (errorMessage !== undefined) throw new HelperError(errorMessage);
@@ -277,6 +288,7 @@ async function runHelper(
     throw new HelperError(e instanceof Error ? e.message : String(e));
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
     child.kill('SIGKILL'); // no-op si ya terminó
   }
   return { symbols, occurrences, unitDates };
@@ -318,6 +330,7 @@ export const swiftExact: ExactIndexer & {
         toRel,
         opts.timeoutMs ?? HELPER_TIMEOUT_MS,
         opts.maxLineBytes ?? MAX_LINE_BYTES,
+        opts.signal,
       );
     } catch (e) {
       return { unavailable: `El ayudante falló: ${e instanceof Error ? e.message : String(e)}` };

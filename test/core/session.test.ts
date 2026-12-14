@@ -1,13 +1,14 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { appendFile, cp, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdtemp, readFile, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { findHelper } from '../../src/lang/swift/exactIndex.js';
-import { ProjectSession } from '../../src/core/session.js';
+import { livingEdges, ProjectSession } from '../../src/core/session.js';
+import type { Graph, GraphEdge, GraphNode } from '../../src/model/graph.js';
 import type { SnapshotPatch } from '../../src/core/snapshot.js';
 
 const run = promisify(execFile);
@@ -228,6 +229,84 @@ describe('ProjectSession (capa rápida)', () => {
     await s.fileChanged(ORDER_FILE);
     expect(l).not.toHaveBeenCalled();
   });
+  it('renaming a file (unlink + add in one flush) moves its nodes and emits one patch', async () => {
+    const root = await copyBasic();
+    const s = await open(root);
+    const patches: SnapshotPatch[] = [];
+    s.onPatch((p) => patches.push(p));
+    const to = 'Sources/Basic/Data/Storage.swift';
+    await rename(join(root, STORE_FILE), join(root, to));
+    await Promise.all([s.fileChanged(STORE_FILE), s.fileChanged(to)]);
+    expect(patches).toHaveLength(1);
+    const snap = s.snapshot();
+    expect(snap.nodes.some((n) => n.file === STORE_FILE)).toBe(false);
+    expect(snap.sessionChanges[`${to}#Store`]).toBe('added');
+    expect(snap.sessionChanges[STORE]).toBe('removed');
+    expect(snap.cycles).toEqual([[`Sources/Basic/Data/Cache.swift#Cache`, `${to}#Store`]]);
+    expectNoDangling(snap);
+  });
+
+  it('after close(): assignLayer rejects, resetBaseline and fileChanged are no-ops', async () => {
+    const root = await copyBasic();
+    const s = await open(root);
+    const l = vi.fn();
+    s.onPatch(l);
+    await s.close();
+    await expect(s.assignLayer('Sources/Basic/Data', 'domain')).rejects.toThrow(/cerrada/);
+    expect(existsSync(join(root, '.vibechecker.json'))).toBe(false);
+    await expect(s.resetBaseline()).resolves.toBeUndefined();
+    await writeFile(join(root, ORDER_FILE), ORDER_WITH_TOTAL);
+    await expect(s.fileChanged(ORDER_FILE)).resolves.toBeUndefined();
+    expect(s.snapshot().sessionChanges).toEqual({});
+    expect(l).not.toHaveBeenCalled();
+  });
+
+  it('dot folders are never analyzed, also when fileChanged names them', async () => {
+    const root = await copyBasic();
+    const s = await open(root);
+    await cp(join(root, ORDER_FILE), join(root, 'Sources/Basic/.hidden/Copy.swift'), { recursive: true });
+    await s.fileChanged('Sources/Basic/.hidden/Copy.swift');
+    await s.fileChanged('Sources/Basic');
+    expect(s.snapshot().nodes.some((n) => n.file?.includes('.hidden'))).toBe(false);
+  });
+});
+
+describe('livingEdges', () => {
+  const node = (id: string): GraphNode => ({ id, kind: 'function', name: id, parent: null, origin: 'production' });
+  const amb = (from: string, cands: string[]): GraphEdge => ({
+    id: `${from}->${cands[0]}:calls`, from, to: cands[0]!, kind: 'calls', confidence: 'ambiguous',
+    candidates: Object.freeze([...cands]) as string[], evidence: { file: 'f.swift', line: 1 },
+  });
+  const graph = (nodes: string[], edges: GraphEdge[]): Graph => ({
+    nodes: new Map(nodes.map((n) => [n, node(n)])), edges: new Map(edges.map((e) => [e.id, e])),
+  });
+
+  it('keeps fully living ambiguous edges as they are (same candidates array)', () => {
+    const e = amb('a', ['b', 'c']);
+    const out = livingEdges(graph(['a', 'b', 'c'], [e]));
+    expect(out.get(e.id)).toBe(e);
+  });
+
+  it('one living candidate -> probable to it; none -> dropped; frozen arrays untouched', () => {
+    const e1 = amb('a', ['b', 'c']);
+    const e2 = amb('a', ['x', 'y']);
+    const g = graph(['a', 'c'], [e1, e2]);
+    g.nodes.delete('b');
+    const out = [...livingEdges(g).values()];
+    expect(out).toEqual([{ id: 'a->c:calls', from: 'a', to: 'c', kind: 'calls', confidence: 'probable', evidence: { file: 'f.swift', line: 1 } }]);
+    expect(e1.candidates).toEqual(['b', 'c']);
+  });
+
+  it('several living candidates whose first is gone: retargets to the first living one', () => {
+    const e = amb('a', ['b', 'c', 'd']);
+    const out = [...livingEdges(graph(['a', 'c', 'd'], [e])).values()];
+    expect(out).toEqual([{ ...e, id: 'a->c:calls', to: 'c', candidates: ['c', 'd'] }]);
+  });
+
+  it('drops edges whose endpoints are gone', () => {
+    const e: GraphEdge = { id: 'a->z:uses', from: 'a', to: 'z', kind: 'uses', confidence: 'probable', evidence: { file: 'f.swift', line: 1 } };
+    expect(livingEdges(graph(['a'], [e])).size).toBe(0);
+  });
 });
 
 describe('ProjectSession (vigilancia)', () => {
@@ -238,6 +317,20 @@ describe('ProjectSession (vigilancia)', () => {
     s.onPatch((p) => patches.push(p));
     await writeFile(join(root, ORDER_FILE), ORDER_WITH_TOTAL);
     await vi.waitFor(() => expect(patches.some((p) => p.upsertNodes.some((n) => n.id === TOTAL))).toBe(true), { timeout: 1000, interval: 20 });
+    expect(s.snapshot().sessionChanges[TOTAL]).toBe('added');
+  });
+
+  it('a burst of saves across files coalesces into one patch', async () => {
+    const root = await copyBasic();
+    const s = await open(root, { watch: true });
+    const patches: SnapshotPatch[] = [];
+    s.onPatch((p) => patches.push(p));
+    await writeFile(join(root, ORDER_FILE), ORDER_WITH_TOTAL);
+    await appendFile(join(root, STORE_FILE), '// a\n');
+    await appendFile(join(root, CVM_FILE), '// b\n');
+    await vi.waitFor(() => expect(patches.length).toBeGreaterThan(0), { timeout: 1000, interval: 20 });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(patches).toHaveLength(1);
     expect(s.snapshot().sessionChanges[TOTAL]).toBe('added');
   });
 

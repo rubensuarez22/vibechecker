@@ -3,7 +3,7 @@ import { assignFolderToLayer, defaultConfig } from '../../src/core/config.js';
 import { findCycles } from '../../src/core/cycles.js';
 import { computeMetrics } from '../../src/core/metrics.js';
 import { layerViolations } from '../../src/core/rules.js';
-import { applyPatch, diffSnapshots, type ProjectSnapshot } from '../../src/core/snapshot.js';
+import { applyPatch, diffSnapshots, same, type ProjectSnapshot } from '../../src/core/snapshot.js';
 import type { GraphEdge, GraphNode } from '../../src/model/graph.js';
 import { basicGraph } from '../helpers/basicGraph.js';
 
@@ -85,5 +85,18 @@ describe('diffSnapshots / applyPatch', () => {
     const b: ProjectSnapshot = { ...a, branch: null, edges: a.edges.slice(1) };
     const p = JSON.parse(JSON.stringify(diffSnapshots(a, b))) as ReturnType<typeof diffSnapshots>;
     expect(norm(applyPatch(a, p))).toEqual(norm(b));
+  });
+});
+
+describe('same', () => {
+  it('compares long frozen candidate arrays by content, not identity', () => {
+    const ids = Array.from({ length: 500 }, (_, i) => `F.swift#T${i}.load()`);
+    const a = Object.freeze([...ids]);
+    const b = Object.freeze([...ids]);
+    const c = Object.freeze([...ids.slice(0, 499), 'F.swift#Other.load()']);
+    expect(same({ candidates: a }, { candidates: b })).toBe(true);
+    expect(same({ candidates: a }, { candidates: c })).toBe(false);
+    expect(same([...ids], [...ids.slice(0, 499), 'x'])).toBe(false);
+    expect(same({ x: undefined, y: 1 }, { y: 1 })).toBe(true);
   });
 });

@@ -45,12 +45,29 @@ export interface SnapshotPatch {
   skippedFiles?: { file: string; reason: string }[];
 }
 
+const keys = new WeakMap<readonly unknown[], string | null>();
+
+/** Llave de una lista de cadenas (null si algún elemento no es cadena). Solo se guarda si está congelada. */
+function stringsKey(a: readonly unknown[]): string | null {
+  const cached = keys.get(a);
+  if (cached !== undefined) return cached;
+  const k = a.every((x) => typeof x === 'string') ? a.join('\u0000') : null;
+  if (Object.isFrozen(a)) keys.set(a, k);
+  return k;
+}
+
 /** Igualdad estructural de valores JSON; una propiedad `undefined` cuenta como ausente. */
 export function same(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
   if (Array.isArray(a)) {
     if (!Array.isArray(b) || a.length !== b.length) return false;
+    if (a.length >= 8) {
+      // listas largas de ids (candidatas): una comparación de cadenas, con la llave en caché
+      const ka = stringsKey(a);
+      const kb = ka === null ? null : stringsKey(b);
+      if (ka !== null && kb !== null) return ka === kb;
+    }
     for (let i = 0; i < a.length; i++) if (!same(a[i], b[i])) return false;
     return true;
   }

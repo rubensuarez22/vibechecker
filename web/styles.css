@@ -1,0 +1,142 @@
+/* Estilo A «Plano» (docs/design/estilo-elegido.md). Tokens §2; Cytoscape los lee con getComputedStyle. */
+:root {
+  color-scheme: light dark;
+  --vc-bg: #F5F3EC;
+  --vc-surface: #FFFFFF;
+  --vc-surface-2: #FBFAF6;
+  --vc-lane-presentation: #EEF2F8;
+  --vc-lane-domain: #EEF4EF;
+  --vc-lane-data: #F6F0E8;
+  --vc-lane-app: #FBFAF6;
+  --vc-text: #16243A;
+  --vc-muted: #4A566B;
+  --vc-border: #56657E;
+  --vc-edge: #3A4A63;
+  --vc-accent: #1F4FA0;
+  --vc-on-accent: #FFFFFF;
+  --vc-red: #B3261E;
+  --vc-red-bg: #FBEAE8;
+  --vc-orange: #A34C00;
+  --vc-ghost: #6B7385;
+  --vc-ok: #1E6B3F;
+  --vc-att: #8A5300;
+  --vc-risk: #B3261E;
+  --vc-nodata: #5C6474;
+  --vc-stale: #6A3FA0;
+  --vc-node-border-width: 1;
+  --vc-grid-opacity: 0.14;
+
+  --vc-font-sans: "IBM Plex Sans", system-ui, "Apple Symbols", "Segoe UI Symbol", "Noto Sans Symbols 2", sans-serif;
+  --vc-font-mono: "IBM Plex Mono", ui-monospace, "Apple Symbols", "Segoe UI Symbol", "Noto Sans Symbols 2", monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --vc-bg: #0E2540;
+    --vc-surface: #122C4B;
+    --vc-surface-2: #163357;
+    --vc-lane-presentation: #173A60;
+    --vc-lane-domain: #18393F;
+    --vc-lane-data: #2A3340;
+    --vc-lane-app: #163357;
+    --vc-text: #EAF1FA;
+    --vc-muted: #AFC0D6;
+    --vc-border: #8FA6C4;
+    --vc-edge: #C3D3E8;
+    --vc-accent: #8CC4FF;
+    --vc-on-accent: #0E2540;
+    --vc-red: #FF9C94;
+    --vc-red-bg: #3D2030;
+    --vc-orange: #FFB35C;
+    --vc-ghost: #8B9BB3;
+    --vc-ok: #7DDBA0;
+    --vc-att: #F5C451;
+    --vc-risk: #FF9C94;
+    --vc-nodata: #B3BFCF;
+    --vc-stale: #C9AEFF;
+  }
+}
+
+/* Contraste aumentado (§2), en los dos temas. */
+@media (prefers-contrast: more) {
+  :root {
+    --vc-ghost: #4A566B;
+    --vc-muted: var(--vc-text);
+    --vc-border: var(--vc-text);
+    --vc-node-border-width: 1.5;
+    --vc-grid-opacity: 0;
+  }
+}
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+  :root { --vc-ghost: #AFC0D6; }
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--vc-bg);
+  color: var(--vc-text);
+  font: 400 13px/18px var(--vc-font-sans);
+}
+:focus-visible { outline: 2px solid var(--vc-accent); outline-offset: 2px; }
+
+#app { display: flex; flex-direction: column; height: 100%; }
+#vc-topbar:empty, #vc-inspector:empty { display: none; }
+#vc-main { flex: 1; display: flex; min-height: 0; }
+
+.vc-sr {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip-path: inset(50%); white-space: nowrap;
+}
+
+.vc-message { margin: auto; max-width: 36em; padding: 24px; color: var(--vc-muted); }
+
+/* Lienzo */
+.vc-canvas {
+  position: relative; flex: 1; min-width: 0; overflow: hidden;
+  /* retícula mayor cada 120 px (la posición y el tamaño siguen al zoom) */
+  --vc-grid-line: color-mix(in srgb, var(--vc-border) calc(var(--vc-grid-opacity) * 100%), transparent);
+  background-color: var(--vc-bg);
+  background-image:
+    linear-gradient(to right, var(--vc-grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--vc-grid-line) 1px, transparent 1px);
+  background-size: 120px 120px;
+}
+@media (prefers-contrast: more) { .vc-canvas { background-image: none; } }
+.vc-canvas:focus-visible { outline-offset: -2px; }
+.vc-cy { position: absolute; inset: 0; }
+.vc-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.vc-labels-inner { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+
+.vc-node {
+  position: absolute; white-space: nowrap; color: var(--vc-text);
+}
+.vc-node .l1 { position: absolute; left: 12px; top: 6px; font: 500 13px/16px var(--vc-font-mono); }
+.vc-node .l2 { position: absolute; left: 12px; top: 28px; font: 400 11px/14px var(--vc-font-sans); color: var(--vc-muted); }
+.vc-node.group .l1 { font: 600 13px/16px var(--vc-font-sans); top: 12px; }
+.vc-node.group .l2 { top: 34px; }
+.vc-node .glyph { font-family: var(--vc-font-sans); font-size: 1.2em; line-height: 1; }
+.vc-node .glyph.nodata { font-size: 1.4em; }
+.vc-node .l2 .glyph { font-size: 1.2em; }
+.vc-node .l2 .glyph.nodata { font-size: 1.4em; }
+.vc-node .h-ok { color: var(--vc-ok); }
+.vc-node .h-attention { color: var(--vc-att); }
+.vc-node .h-risk { color: var(--vc-risk); }
+.vc-node .h-nodata { color: var(--vc-nodata); }
+.vc-node .h-stale { color: var(--vc-stale); }
+.vc-node .plus { font-weight: 600; color: var(--vc-orange); font-family: var(--vc-font-sans); }
+.vc-node .t-muted { color: var(--vc-muted); }
+.vc-node .t-orange { color: var(--vc-orange); }
+.vc-node .t-red { color: var(--vc-red); }
+.vc-node.ghost .l1 { color: var(--vc-muted); font-family: var(--vc-font-sans); font-weight: 400; }
+.vc-node .badge {
+  position: absolute; right: 8px; top: -8px; transform: translateY(-50%);
+  font: 500 11px/14px var(--vc-font-sans); padding: 2px 6px; border-radius: 2px;
+  background: var(--vc-red-bg); color: var(--vc-red); border: 1px solid var(--vc-red);
+}
+/* Rotulación del dibujo (grupo abierto y franjas de capa) */
+.vc-node.open .l1, .vc-node.open .l2 {
+  font: 500 11px/14px var(--vc-font-sans); text-transform: uppercase; letter-spacing: 0.08em;
+}
+.vc-node.open .l1 { top: 8px; color: var(--vc-text); }
+.vc-node.open .l2 { top: 22px; color: var(--vc-muted); }

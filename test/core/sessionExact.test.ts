@@ -147,6 +147,8 @@ describe.skipIf(!mac)('ProjectSession: capa exacta resistente', () => {
     await makeStore(root);
     const s = await open(root, await helper(root), { watch: true });
     await vi.waitFor(() => expect(s.snapshot().exact.available).toBe(true), { timeout: 5000, interval: 20 });
+    // la lectura inicial termina con el vigilante del almacén armado y listo
+    await s.refreshExact();
     const spy = vi.spyOn(s, 'refreshExact');
     await writeFile(join(root, '.build/out/v5/units/u2'), 'y');
     await vi.waitFor(() => expect(spy).toHaveBeenCalled(), { timeout: 3000, interval: 20 });

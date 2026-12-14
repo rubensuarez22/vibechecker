@@ -180,8 +180,9 @@ export function resolve(
 
   // ---- aristas
   const edges = new Map<string, GraphEdge>();
-  const add = (from: NodeId, targets: NodeId[], kind: EdgeKind, file: string, line: number): void => {
-    const uniq = [...new Set(targets)].sort();
+  /** `sorted`: `targets` ya viene ordenada y sin duplicados (p. ej. una lista compartida de la caché). */
+  const add = (from: NodeId, targets: readonly NodeId[], kind: EdgeKind, file: string, line: number, sorted = false): void => {
+    const uniq = (sorted ? targets : [...new Set(targets)].sort()) as NodeId[];
     if (uniq.length === 0) return;
     const to = uniq[0]!;
     const id = edgeId(from, to, kind);
@@ -190,6 +191,8 @@ export function resolve(
     if (prev) {
       // mismo id: si alguna es ambigua, se unen los candidatos; la primera evidencia se queda
       if (prev.confidence !== 'ambiguous' && !ambiguous) return;
+      // atajos sin cambio: la misma lista, o una probable cuyo destino ya es el primer candidato
+      if (prev.candidates === uniq || (prev.candidates && !ambiguous)) return;
       const merged = [...new Set([...(prev.candidates ?? [prev.to]), ...uniq])].sort();
       if (merged.length > 1) { prev.confidence = 'ambiguous'; prev.candidates = merged; }
       return;
@@ -202,8 +205,30 @@ export function resolve(
     });
   };
 
-  const selfOrAncestor = (target: NodeId, from: NodeId): boolean => {
-    return from === target || ancestors(from).includes(target);
+  // Los padres ya no cambian: ancestros memorizados por nodo.
+  const ancestorMemo = new Map<NodeId, readonly NodeId[]>();
+  const ancestorsOf = (id: NodeId): readonly NodeId[] => {
+    let a = ancestorMemo.get(id);
+    if (!a) { a = ancestors(id); ancestorMemo.set(id, a); }
+    return a;
+  };
+  const selfOrAncestor = (target: NodeId, from: NodeId): boolean =>
+    from === target || ancestorsOf(from).includes(target);
+
+  // Receptor desconocido: candidatos por (nombre, etiquetas), calculados una vez y compartidos
+  // (ordenados, sin duplicados, congelados) entre todas las referencias con esa firma.
+  interface Cands { list: readonly NodeId[]; set: ReadonlySet<NodeId> }
+  const unknownCache = new Map<string, Cands>();
+  const unknownCands = (name: string, labels: readonly string[]): Cands => {
+    const key = `${name}\0${labels.join('\0')}`;
+    let c = unknownCache.get(key);
+    if (!c) {
+      const ids = (methodsByBase.get(name) ?? []).filter((fn) => labelsMatch(labels, fn.labels)).map((fn) => fn.id);
+      const list = Object.freeze([...new Set(ids)].sort());
+      c = { list, set: new Set(list) };
+      unknownCache.set(key, c);
+    }
+    return c;
   };
 
   const supers = new Map<NodeId, NodeId[]>();
@@ -244,7 +269,9 @@ export function resolve(
     let cands: NodeId[];
     if (r.kind === 'member-call') {
       if (r.receiver === undefined) {
-        cands = (methodsByBase.get(r.name) ?? []).filter((fn) => labelsMatch(labels, fn.labels)).map((fn) => fn.id);
+        const c = unknownCands(r.name, labels);
+        add(from, c.set.has(from) ? c.list.filter((x) => x !== from) : c.list, 'calls', file, r.line, true);
+        return;
       } else {
         cands = typesNamed(r.receiver).flatMap((t) => memberOf(t.id, r.name, labels));
         if (cands.length === 0) cands = memberOf(`ext:${r.receiver}`, r.name, labels);
@@ -291,7 +318,7 @@ export function resolve(
   const counts = new Map<NodeId, Map<Origin, number>>();
   for (const n of nodes.values()) {
     if (n.kind === 'group') continue;
-    for (const p of ancestors(n.id)) {
+    for (const p of ancestorsOf(n.id)) {
       if (nodes.get(p)?.kind !== 'group') continue;
       let c = counts.get(p);
       if (!c) { c = new Map(); counts.set(p, c); }

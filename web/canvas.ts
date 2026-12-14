@@ -36,6 +36,12 @@ const TYPE_MIN_W = 200;
 const GROUP_W = 140;
 const GROUP_H = 64;
 const COMPOUND_PADDING = 36;
+const FIT_MAX_ZOOM = 1.25;
+const AMBIGUOUS_PAD = 7; // con 11 px de texto, la etiqueta «?» mide ≥ 20 × 20 px a zoom 1
+const MIN_TARGET_PX = 20;
+
+/** Relleno de la etiqueta «?» para que su objetivo de clic mida ≥ 20 px en pantalla a cualquier zoom. */
+const ambiguousPadFor = (zoom: number): number => Math.max(AMBIGUOUS_PAD, Math.ceil((MIN_TARGET_PX / zoom - 11) / 2));
 
 const esc = (s: string): string =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -71,9 +77,9 @@ function nodeHtml(n: ViewNode): string {
   if (n.expanded) {
     // grupo abierto o franja de capa: rotulación
     const guessed = n.layer !== undefined && n.layerGuessed ? ' · adivinada' : '';
+    if (n.isLane) return `<div class="l1">${esc(`${n.label}${guessed}`)}</div>${badge}`;
     let l2: string;
-    if (n.isLane) l2 = `Capa${guessed}`;
-    else {
+    {
       const capas = n.layer !== undefined ? `capa ${n.layerName ?? n.layer}${guessed}` : n.anyLayerGuessed ? 'capas adivinadas' : '';
       l2 = ['Grupo', `${n.typeCount} ${n.typeCount === 1 ? 'tipo' : 'tipos'}`, capas].filter(Boolean).join(' · ');
     }
@@ -107,7 +113,7 @@ function readTokens(): Tokens {
   return t;
 }
 
-function buildStyle(t: Tokens): cytoscape.StylesheetJson {
+function buildStyle(t: Tokens, ambiguousPad: number): cytoscape.StylesheetJson {
   const bw = Number.parseFloat(t['node-border-width'] ?? '1') || 1;
   const font = t['font-sans'] || 'sans-serif';
   const lane = (id: string): string => t[`lane-${id}`] || t['surface-2']!;
@@ -180,7 +186,7 @@ function buildStyle(t: Tokens): cytoscape.StylesheetJson {
       selector: 'edge.ambiguous',
       style: {
         'line-style': 'dashed', 'line-dash-pattern': [0.1, 4], 'line-cap': 'round', width: 2,
-        'text-background-padding': 7,
+        'text-background-padding': ambiguousPad,
       },
     },
     {
@@ -230,16 +236,26 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
   const pulses = new Map<NodeId, number>();
   let pulseTimer: ReturnType<typeof setInterval> | undefined;
   let selectedEdge: string | null = null;
+  let zone: 'in' | 'mid' | 'out' = 'mid';
+  let ambiguousPad = AMBIGUOUS_PAD;
+  let tokens = readTokens();
 
   const cy: Core = cytoscape({
     container: cyEl,
-    style: buildStyle(readTokens()),
+    style: buildStyle(tokens, AMBIGUOUS_PAD),
     minZoom: 0.1,
     maxZoom: 4,
     selectionType: 'single',
     boxSelectionEnabled: false,
     autoungrabify: false,
   });
+
+  const updateAmbiguousPadding = (): void => {
+    const pad = ambiguousPadFor(cy.zoom());
+    if (pad === ambiguousPad) return;
+    ambiguousPad = pad;
+    cy.style(buildStyle(tokens, pad));
+  };
 
   // --- selección ---------------------------------------------------------------------------
   const emitSelect = (): void => {
@@ -364,8 +380,14 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
     return c;
   };
 
-  /** Posición inicial de un nodo nuevo: junto a su padre o a un vecino, sin pisar a otros. */
-  const placeNew = (n: ViewNode, edges: ViewEdge[], fallback?: cytoscape.Position): cytoscape.Position => {
+  /**
+   * Posición inicial de un nodo nuevo. Con layout después ('init'/'view'): junto a su padre, sin buscar hueco.
+   * En un patch (sin layout): espiral hasta un hueco entre sus hermanos (no entre todos los nodos).
+   */
+  const placeNew = (
+    n: ViewNode, edges: ViewEdge[], fallback: cytoscape.Position | undefined, search: boolean,
+    siblings: Map<NodeId | null, cytoscape.BoundingBox12[]>, index: number,
+  ): cytoscape.Position => {
     let base: cytoscape.Position | undefined = fallback;
     if (!base && n.parent) {
       const p = cy.getElementById(n.parent);
@@ -389,29 +411,71 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
       const ext = cy.elements().boundingBox({});
       base = cy.elements().empty() ? { x: 0, y: 0 } : { x: ext.x2 + 120, y: (ext.y1 + ext.y2) / 2 };
     }
-    // espiral hasta encontrar hueco
+    if (!search) return { x: base.x + (index % 7) * 9, y: base.y + Math.floor(index / 7) * 9 };
+    let boxes = siblings.get(n.parent);
+    if (!boxes) {
+      const kids = n.parent ? cy.getElementById(n.parent).children() : cy.nodes().orphans();
+      boxes = kids.filter((m) => !m.isParent()).map((m) => m.boundingBox({}));
+      siblings.set(n.parent, boxes);
+    }
     const free = (pt: cytoscape.Position): boolean =>
-      cy.nodes().filter((m) => !m.isParent()).every((m) => {
-        const b = m.boundingBox({});
-        return pt.x < b.x1 - 110 || pt.x > b.x2 + 110 || pt.y < b.y1 - 34 || pt.y > b.y2 + 34;
-      });
+      boxes!.every((b) => pt.x < b.x1 - 110 || pt.x > b.x2 + 110 || pt.y < b.y1 - 34 || pt.y > b.y2 + 34);
+    let pt = base;
     for (let i = 0; i < 60; i++) {
       const a = i * 0.9;
       const r = 40 + i * 18;
-      const pt = { x: base.x + r * Math.cos(a), y: base.y + r * Math.sin(a) };
-      if (free(pt)) return pt;
+      const cand = { x: base.x + r * Math.cos(a), y: base.y + r * Math.sin(a) };
+      if (free(cand)) {
+        pt = cand;
+        break;
+      }
     }
-    return base;
+    boxes.push({ x1: pt.x - 100, x2: pt.x + 100, y1: pt.y - 24, y2: pt.y + 24 });
+    return pt;
   };
 
-  const runLayout = (randomize: boolean, fit: boolean): void => {
+  // --- encuadre (sin pasar del zoom máximo de encuadre; no dispara el zoom semántico) -------
+  let programmatic = false;
+  const zoneOf = (z: number): 'in' | 'mid' | 'out' => (z > ZOOM_EXPAND ? 'in' : z < ZOOM_COLLAPSE ? 'out' : 'mid');
+  const programmaticView = (fn: () => void): void => {
+    programmatic = true;
+    try {
+      fn();
+    } finally {
+      programmatic = false;
+    }
+    zone = zoneOf(cy.zoom());
+    updateAmbiguousPadding();
+  };
+  const fitCapped = (eles: cytoscape.CollectionReturnValue, cap: number): void => {
+    cy.fit(eles, 40);
+    if (cy.zoom() > cap) {
+      cy.zoom(cap);
+      cy.center(eles);
+    }
+  };
+  /** Tras abrir un nodo: que su contenido quede a la vista (solo desplaza, o aleja si no cabe). */
+  const keepInView = (id: NodeId): void => {
+    const el = cy.getElementById(id);
+    if (el.empty()) return;
+    const bb = el.renderedBoundingBox({});
+    const w = cy.width();
+    const h = cy.height();
+    if (bb.x1 >= 0 && bb.y1 >= 0 && bb.x2 <= w && bb.y2 <= h) return;
+    programmaticView(() => {
+      if (bb.w <= w - 80 && bb.h <= h - 80) cy.center(el);
+      else fitCapped(el, Math.min(cy.zoom(), FIT_MAX_ZOOM));
+    });
+  };
+
+  const runLayout = (randomize: boolean, after?: () => void): void => {
     if (cy.elements().empty()) return;
-    cy.layout({
+    const layout = cy.layout({
       name: 'fcose',
       quality: 'default',
       randomize,
       animate: false,
-      fit,
+      fit: false,
       padding: 40,
       nodeDimensionsIncludeLabels: false,
       packComponents: true,
@@ -419,7 +483,9 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
       idealEdgeLength: () => 140,
       nestingFactor: 0.1,
       tile: true,
-    } as cytoscape.LayoutOptions).run();
+    } as cytoscape.LayoutOptions);
+    if (after) layout.one('layoutstop', after);
+    layout.run();
   };
 
   /**
@@ -427,7 +493,7 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
    * 'init': layout completo; 'view' (abrir/cerrar, filtro): layout incremental si hay nodos nuevos;
    * 'patch': sin layout, los nodos nuevos se colocan junto a su padre o vecinos.
    */
-  const render = (reason: 'init' | 'view' | 'patch'): void => {
+  const render = (reason: 'init' | 'view' | 'patch', focus?: NodeId): void => {
     const g = visibleGraph(snapshot, state);
     const prevPositions = new Map<NodeId, cytoscape.Position>();
     // posición de referencia para hijos que aparecen al abrir: la del nodo que se abrió
@@ -460,12 +526,20 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
     for (const n of g.nodes) {
       const el = labelEls.get(n.id)!;
       let textW = 0;
-      for (const c of Array.from(el.children)) if (!c.classList.contains('badge')) textW = Math.max(textW, (c as HTMLElement).scrollWidth);
-      if (n.kind === 'group' || n.isLane) sizes.set(n.id, { w: Math.max(GROUP_W, textW + 24), h: GROUP_H, minW: textW + 24 });
-      else sizes.set(n.id, { w: Math.max(TYPE_MIN_W, textW + 24), h: TYPE_H, minW: 0 });
+      let badgeW = 0;
+      for (const c of Array.from(el.children)) {
+        const w = (c as HTMLElement).scrollWidth;
+        if (c.classList.contains('badge')) badgeW = w + 12;
+        else textW = Math.max(textW, w);
+      }
+      // la insignia va dentro, arriba a la derecha: el ancho la incluye para no tapar el nombre
+      const need = textW + badgeW + 24;
+      if (n.kind === 'group' || n.isLane) sizes.set(n.id, { w: Math.max(GROUP_W, need), h: GROUP_H, minW: need });
+      else sizes.set(n.id, { w: Math.max(TYPE_MIN_W, need), h: TYPE_H, minW: 0 });
     }
 
     const added: NodeId[] = [];
+    const siblings = new Map<NodeId | null, cytoscape.BoundingBox12[]>();
     cy.batch(() => {
       // 2) nodos nuevos (padres antes que hijos) y cambios de padre
       for (const n of g.nodes) {
@@ -474,7 +548,8 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
         const el = cy.getElementById(n.id);
         if (el.empty()) {
           const parentPos = n.parent ? prevPositions.get(n.parent) : undefined;
-          const def: ElementDefinition = { group: 'nodes', data, classes: nodeClasses(n), position: placeNew(n, g.edges, parentPos) };
+          const position = placeNew(n, g.edges, parentPos, reason === 'patch', siblings, added.length);
+          const def: ElementDefinition = { group: 'nodes', data, classes: nodeClasses(n), position };
           cy.add(def);
           added.push(n.id);
         } else {
@@ -510,8 +585,9 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
     viewById = new Map(g.nodes.map((n) => [n.id, n]));
     edgeById = new Map(g.edges.map((e) => [e.id, e]));
 
-    if (reason === 'init') runLayout(true, true);
-    else if (reason === 'view' && added.length > 0) runLayout(false, false);
+    if (reason === 'init') runLayout(true, () => programmaticView(() => fitCapped(cy.elements(), FIT_MAX_ZOOM)));
+    else if (reason === 'view' && added.length > 0) runLayout(false, focus ? () => keepInView(focus) : undefined);
+    else if (reason === 'view' && focus) keepInView(focus);
     scheduleLabels();
 
     // la selección sigue si su elemento sigue visible
@@ -562,7 +638,6 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
   };
 
   // --- zoom semántico ----------------------------------------------------------------------
-  let zone: 'in' | 'mid' | 'out' = 'mid';
   let zoomTimer: ReturnType<typeof setTimeout> | undefined;
   const onZoomSettled = (): void => {
     const z = cy.zoom();
@@ -602,8 +677,12 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
     } else zone = 'mid';
   };
   cy.on('zoom', () => {
+    if (programmatic) return; // encuadres propios: no abren ni cierran nada
     if (zoomTimer !== undefined) clearTimeout(zoomTimer);
-    zoomTimer = setTimeout(onZoomSettled, 250);
+    zoomTimer = setTimeout(() => {
+      updateAmbiguousPadding();
+      onZoomSettled();
+    }, 250);
   });
 
   // --- teclado (§6: mover el foco con el teclado selecciona) -------------------------------
@@ -611,7 +690,7 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
     ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1],
   };
   const order = (): NodeId[] => current.nodes.filter((n) => !n.isLane).map((n) => n.id);
-  container.addEventListener('keydown', (ev) => {
+  const onCanvasKey = (ev: KeyboardEvent): void => {
     const ids = order();
     if (ids.length === 0) return;
     const cur = state.selected;
@@ -657,7 +736,8 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
         toggleExpanded(cur);
       }
     }
-  });
+  };
+  container.addEventListener('keydown', onCanvasKey);
   const onDocKey = (ev: KeyboardEvent): void => {
     if (ev.key !== 'Escape') return;
     const t = ev.target as HTMLElement | null;
@@ -669,7 +749,8 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
   // --- tema: los tokens CSS cambian con el sistema ------------------------------------------
   const queries = ['(prefers-color-scheme: dark)', '(prefers-contrast: more)'].map((q) => matchMedia(q));
   const restyle = (): void => {
-    cy.style(buildStyle(readTokens()));
+    tokens = readTokens();
+    cy.style(buildStyle(tokens, ambiguousPad));
   };
   for (const q of queries) q.addEventListener('change', restyle);
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -679,7 +760,7 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
   const toggleExpanded = (id: NodeId): void => {
     if (state.expanded.has(id)) state.expanded.delete(id);
     else state.expanded.add(id);
-    render('view');
+    render('view', id);
   };
 
   render('init');
@@ -725,6 +806,7 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
       if (zoomTimer !== undefined) clearTimeout(zoomTimer);
       if (labelsFrame !== 0) cancelAnimationFrame(labelsFrame);
       document.removeEventListener('keydown', onDocKey);
+      container.removeEventListener('keydown', onCanvasKey);
       for (const q of queries) q.removeEventListener('change', restyle);
       motion.removeEventListener('change', onMotion);
       cy.destroy();

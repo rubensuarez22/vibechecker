@@ -4,6 +4,7 @@ import { ProjectSession } from '../../src/core/session.js';
 import type { ProjectSnapshot } from '../../src/core/snapshot.js';
 import { defaultConfig } from '../../src/core/config.js';
 import type { GraphNode, NodeId, Origin } from '../../src/model/graph.js';
+import { unresolvedCallKey } from '../../src/core/rules.js';
 import { confirmedPercent, HEALTH_GLYPH, nodeSubtitle, visibleGraph, type ViewEdge, type ViewState } from '../../web/view.js';
 
 const BASIC = fileURLToPath(new URL('../../fixtures/swift/Basic/', import.meta.url));
@@ -78,9 +79,27 @@ describe('visibleGraph sobre Basic', () => {
     expect(noDebug.edges.some((x) => x.from.startsWith(FAKE) || x.to.startsWith(FAKE))).toBe(false);
   });
 
-  it('cada nodo lleva el glifo de su salud', () => {
-    const g = visibleGraph(snap, state(allExpanded(snap)));
-    for (const n of g.nodes) expect(n.glyph).toBe(HEALTH_GLYPH[n.health]);
+  it('la etiqueta de violación usa los nombres de capa de la config', () => {
+    const g = visibleGraph(snap, state([BASIC_GROUP]));
+    const e = g.edges.find((x) => x.from === PRESENTATION && x.to === DATA)!;
+    expect(e.violation).toBe('✕ Presentation → Data (rompe capas)');
+  });
+
+  it('glifos concretos: Cache sano es ●', () => {
+    const g = visibleGraph(snap, state([BASIC_GROUP, DATA]));
+    const cache = g.nodes.find((n) => n.id === 'Sources/Basic/Data/Cache.swift#Cache')!;
+    expect(cache.health).toBe('ok');
+    expect(cache.glyph).toBe('●');
+    expect(HEALTH_GLYPH).toEqual({ ok: '●', attention: '▲', risk: '✕', 'no-data': '◌', stale: '⧖' });
+  });
+
+  it('un grupo colapsado que contiene un ciclo dice ↻ en ciclo', () => {
+    const g = visibleGraph(snap, state([BASIC_GROUP]));
+    const data = g.nodes.find((n) => n.id === DATA)!;
+    expect(data.inCycle).toBe(true);
+    expect(nodeSubtitle(data).map((p) => p.text).join('')).toContain('↻ en ciclo');
+    const domain = g.nodes.find((n) => n.id === DOMAIN)!;
+    expect(domain.inCycle).toBe(false);
   });
 });
 
@@ -150,5 +169,175 @@ describe('llamadas sin resolver en el nodo', () => {
     // colapsado, el tipo representa el cambio de su descendiente
     const c = visibleGraph(withGhost, state(['group:Sources/App']));
     expect(c.nodes.find((n) => n.id === `${F}#Runner`)!.change).toBe('modified');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+const EMPTY: Omit<ProjectSnapshot, 'nodes' | 'edges'> = {
+  root: '/x', unresolved: [], metrics: {}, violations: [], cycles: [], sessionChanges: {},
+  exact: { available: false, reason: '', indexedFiles: 0, staleFiles: 0 },
+  branch: null, config: defaultConfig(), skippedFiles: [], ghosts: [],
+};
+const n = (id: NodeId, kind: GraphNode['kind'], name: string, parent: NodeId | null, extra: Partial<GraphNode> = {}): GraphNode => ({
+  id, kind, name, parent, origin: 'production', ...extra,
+});
+
+describe('franjas de capa', () => {
+  const A = 'Sources/App/Feature/A.swift';
+  const V = 'Sources/App/Feature/Views/V.swift';
+  const s: ProjectSnapshot = {
+    ...EMPTY,
+    nodes: [
+      n('group:Sources/App', 'group', 'App', null),
+      n('group:Sources/App/Feature', 'group', 'Feature', 'group:Sources/App'),
+      n('group:Sources/App/Feature/Views', 'group', 'Views', 'group:Sources/App/Feature'),
+      n(`${A}#VM`, 'type', 'VM', 'group:Sources/App/Feature', { file: A, layer: 'presentation', layerGuessed: true }),
+      n(`${A}#VM.go()`, 'function', 'go()', `${A}#VM`, { file: A, layer: 'presentation', layerGuessed: true }),
+      n(`${A}#Repo`, 'type', 'Repo', 'group:Sources/App/Feature', { file: A, layer: 'data', layerGuessed: true }),
+      n(`${A}#Repo.load()`, 'function', 'load()', `${A}#Repo`, { file: A, layer: 'data', layerGuessed: true }),
+      n(`${V}#V`, 'type', 'V', 'group:Sources/App/Feature/Views', { file: V, layer: 'presentation', layerGuessed: true }),
+    ],
+    edges: [
+      { id: 'e1', from: `${A}#VM.go()`, to: `${A}#Repo.load()`, kind: 'calls', confidence: 'probable', evidence: { file: A, line: 3 } },
+    ],
+  };
+  const PL = 'layer:group:Sources/App/Feature:presentation';
+  const DL = 'layer:group:Sources/App/Feature:data';
+
+  it('un grupo que no es carpeta de capa lleva una franja por capa; la carpeta de capa no', () => {
+    const g = visibleGraph(s, state(['group:Sources/App', 'group:Sources/App/Feature', 'group:Sources/App/Feature/Views']));
+    const by = new Map(g.nodes.map((x) => [x.id, x]));
+    expect(by.get(PL)?.isLane).toBe(true);
+    expect(by.get(PL)?.parent).toBe('group:Sources/App/Feature');
+    expect(by.get(PL)?.label).toBe('Presentation');
+    expect(by.get(PL)?.layerGuessed).toBe(true);
+    expect(by.get(DL)?.isLane).toBe(true);
+    expect(by.get(`${A}#VM`)?.parent).toBe(PL);
+    expect(by.get(`${A}#Repo`)?.parent).toBe(DL);
+    expect(by.get(`${V}#V`)?.parent).toBe('group:Sources/App/Feature/Views');
+    expect(g.nodes.filter((x) => x.isLane)).toHaveLength(2);
+    expect(g.edges.map((e) => [e.from, e.to])).toEqual([[`${A}#VM`, `${A}#Repo`]]);
+  });
+
+  it('con el grupo cerrado no hay franjas y la arista queda interna', () => {
+    const g = visibleGraph(s, state(['group:Sources/App']));
+    expect(g.nodes.some((x) => x.isLane)).toBe(false);
+    expect(g.edges).toEqual([]);
+  });
+});
+
+describe('grupos con orígenes mezclados (R10)', () => {
+  const A = 'Sources/App/A.swift';
+  const s: ProjectSnapshot = {
+    ...EMPTY,
+    nodes: [
+      n('group:Sources/App', 'group', 'App', null),
+      n(`${A}#Prod`, 'type', 'Prod', 'group:Sources/App', { file: A }),
+      n('group:Sources/App/Dbg', 'group', 'Dbg', 'group:Sources/App', { origin: 'debug' }),
+      n('Sources/App/Dbg/D1.swift#D1', 'type', 'D1', 'group:Sources/App/Dbg', { origin: 'debug' }),
+      n('Sources/App/Dbg/D2.swift#D2', 'type', 'D2', 'group:Sources/App/Dbg', { origin: 'debug' }),
+      n('Sources/App/Dbg/T.swift#T', 'type', 'T', 'group:Sources/App/Dbg', { origin: 'test' }),
+    ],
+    edges: [
+      { id: 'e1', from: 'Sources/App/Dbg/T.swift#T', to: `${A}#Prod`, kind: 'uses', confidence: 'probable', evidence: { file: 'x', line: 1 } },
+      { id: 'e2', from: 'Sources/App/Dbg/D1.swift#D1', to: `${A}#Prod`, kind: 'uses', confidence: 'confirmed', evidence: { file: 'x', line: 1 } },
+    ],
+  };
+
+  it('un grupo se ve si algún descendiente pasa el filtro, aunque su propio origen no pase', () => {
+    const g = visibleGraph(s, state(['group:Sources/App', 'group:Sources/App/Dbg'], ['production', 'test']));
+    const ids = g.nodes.map((x) => x.id);
+    expect(ids).toContain('group:Sources/App/Dbg');
+    expect(ids).toContain('Sources/App/Dbg/T.swift#T');
+    expect(ids).not.toContain('Sources/App/Dbg/D1.swift#D1');
+    expect(g.edges.map((e) => e.id)).toEqual([`Sources/App/Dbg/T.swift#T->${A}#Prod`]);
+  });
+
+  it('colapsado, el grupo recibe solo las aristas de los descendientes que pasan', () => {
+    const g = visibleGraph(s, state(['group:Sources/App'], ['production', 'test']));
+    const e = g.edges.find((x) => x.from === 'group:Sources/App/Dbg')!;
+    expect(e.count).toBe(1);
+    expect(e.confidence).toBe('probable');
+  });
+
+  it('sin descendientes que pasen, el grupo no se ve', () => {
+    const g = visibleGraph(s, state(['group:Sources/App']));
+    expect(g.nodes.map((x) => x.id)).toEqual(['group:Sources/App', `${A}#Prod`]);
+  });
+});
+
+describe('ciclos, espera y violaciones', () => {
+  const A = 'Sources/App/A.swift';
+  const B = 'Sources/App/B.swift';
+  const C = 'Sources/App/C.swift';
+  const call = { from: `${C}#C.run()`, kind: 'calls' as const, name: 'load', candidateCount: 7, candidateLayers: ['data'], evidence: { file: C, line: 2 } };
+  const s: ProjectSnapshot = {
+    ...EMPTY,
+    nodes: [
+      n('group:Sources/App', 'group', 'App', null),
+      n(`${A}#A`, 'type', 'A', 'group:Sources/App', { file: A }),
+      n(`${A}#A.f()`, 'function', 'f()', `${A}#A`, { file: A }),
+      n(`${B}#B`, 'type', 'B', 'group:Sources/App', { file: B }),
+      n(`${C}#C`, 'type', 'C', 'group:Sources/App', { file: C }),
+      n(`${C}#C.run()`, 'function', 'run()', `${C}#C`, { file: C }),
+    ],
+    edges: [
+      { id: 'ab', from: `${A}#A.f()`, to: `${B}#B`, kind: 'uses', confidence: 'probable', evidence: { file: A, line: 2 }, awaitingConfirmation: true },
+      { id: 'ba', from: `${B}#B`, to: `${A}#A`, kind: 'uses', confidence: 'confirmed', evidence: { file: B, line: 2 } },
+      { id: 'cb', from: `${C}#C.run()`, to: `${B}#B`, kind: 'uses', confidence: 'confirmed', evidence: { file: C, line: 3 } },
+    ],
+    unresolved: [call],
+    cycles: [[`${A}#A`, `${B}#B`]],
+    violations: [
+      { edgeId: 'cb', fromLayer: 'presentation', toLayer: 'data', rule: 'layer-dependency', label: 'x' },
+      { edgeId: `unresolved:${unresolvedCallKey(call)}`, unresolved: unresolvedCallKey(call), fromLayer: 'presentation', toLayer: 'data', rule: 'layer-dependency', label: 'x' },
+    ],
+  };
+
+  it('las aristas de un ciclo llevan inCycle; awaiting sube a la agregada', () => {
+    const g = visibleGraph(s, state(['group:Sources/App']));
+    const ab = g.edges.find((e) => e.from === `${A}#A` && e.to === `${B}#B`)!;
+    const ba = g.edges.find((e) => e.from === `${B}#B` && e.to === `${A}#A`)!;
+    const cb = g.edges.find((e) => e.from === `${C}#C`)!;
+    expect(ab.inCycle).toBe(true);
+    expect(ab.awaiting).toBe(true);
+    expect(ba.inCycle).toBe(true);
+    expect(ba.awaiting).toBe(false);
+    expect(cb.inCycle).toBe(false);
+  });
+
+  it('la violación de una llamada sin resolver cuenta en la insignia del nodo y no en una arista', () => {
+    const g = visibleGraph(s, state(['group:Sources/App']));
+    const c = g.nodes.find((x) => x.id === `${C}#C`)!;
+    expect(c.violations).toBe(2); // la de la arista cb + la de la llamada sin resolver
+    expect(g.edges.filter((e) => e.violation !== undefined).map((e) => e.from)).toEqual([`${C}#C`]);
+    const open = visibleGraph(s, state(['group:Sources/App', `${C}#C`]));
+    expect(open.nodes.find((x) => x.id === `${C}#C.run()`)!.violations).toBe(2);
+    expect(open.nodes.find((x) => x.id === `${C}#C`)!.violations).toBe(0);
+  });
+
+  it('la insignia cuenta violaciones, no aristas con violación', () => {
+    const twice: ProjectSnapshot = {
+      ...s,
+      violations: [
+        { edgeId: 'cb', fromLayer: 'presentation', toLayer: 'data', rule: 'layer-dependency', label: 'x' },
+        { edgeId: 'cb', fromLayer: 'presentation', toLayer: 'domain', rule: 'layer-dependency', label: 'y' },
+      ],
+    };
+    const g = visibleGraph(twice, state(['group:Sources/App']));
+    expect(g.nodes.find((x) => x.id === `${C}#C`)!.violations).toBe(2);
+  });
+
+  it('glifos concretos de métricas: atención ▲, riesgo ✕, sin métricas ◌', () => {
+    const m = (health: 'attention' | 'risk') => ({
+      lines: { value: 1, state: health }, complexity: { value: 1, state: health }, fanIn: { value: 0, state: 'ok' as const },
+      fanOut: { value: 0, state: 'ok' as const }, coverage: { value: null, state: 'no-data' as const },
+      crap: { value: null, state: 'no-data' as const }, mutation: { value: null, state: 'no-data' as const }, health,
+    });
+    const g = visibleGraph({ ...s, metrics: { [`${A}#A`]: m('attention'), [`${B}#B`]: m('risk') } }, state(['group:Sources/App']));
+    const glyph = (id: NodeId) => g.nodes.find((x) => x.id === id)!.glyph;
+    expect(glyph(`${A}#A`)).toBe('▲');
+    expect(glyph(`${B}#B`)).toBe('✕');
+    expect(glyph(`${C}#C`)).toBe('◌');
   });
 });

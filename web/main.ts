@@ -9,6 +9,7 @@ import './styles.css';
 import { applyPatch, type ProjectSnapshot, type SnapshotPatch } from '../src/core/snapshot.js';
 import type { NodeId } from '../src/model/graph.js';
 import { ApiError, getSnapshot } from './api.js';
+import { createPatchSync, reconnectDelay, RECONNECT_BASE_MS } from './sync.js';
 import { createCanvas, type Canvas } from './canvas.js';
 
 type ServerMessage =
@@ -47,66 +48,93 @@ function showMessage(text: string): void {
   host.replaceChildren(p);
 }
 
+/** Aviso que no tapa el mapa (p. ej. falló la foto al reconectar); null lo quita. */
+function showNotice(text: string | null): void {
+  const main = document.getElementById('vc-main')!;
+  let el = document.getElementById('vc-notice');
+  if (text === null) {
+    el?.remove();
+    return;
+  }
+  if (!el) {
+    el = document.createElement('p');
+    el.id = 'vc-notice';
+    el.className = 'vc-notice';
+    el.setAttribute('role', 'alert');
+    main.prepend(el);
+  }
+  el.textContent = text;
+}
+
 async function fontsReady(): Promise<void> {
-  // Cytoscape dibuja en canvas: las fuentes deben estar cargadas antes de medir; nunca esperamos más de 1,5 s
+  // Las etiquetas se miden con las fuentes cargadas; nunca esperamos más de 1,5 s
   await Promise.race([document.fonts.ready, new Promise((ok) => setTimeout(ok, 1500))]);
 }
 
-async function start(): Promise<void> {
-  let snapshot: ProjectSnapshot;
-  try {
-    [snapshot] = await Promise.all([getSnapshot(), fontsReady()]);
-  } catch (e) {
-    if (e instanceof ApiError && e.status === 403) {
-      showMessage('Sin acceso: abre la dirección que mostró vibechecker al arrancar (incluye la llave).');
-    } else showMessage(`No se pudo cargar el mapa: ${e instanceof Error ? e.message : String(e)}`);
-    return;
-  }
+const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-  const canvas: Canvas = createCanvas(document.getElementById('vc-canvas')!, snapshot);
-  (window as unknown as { vibechecker?: { canvas: Canvas; snapshot: () => ProjectSnapshot } }).vibechecker = {
-    canvas,
-    snapshot: () => snapshot,
-  };
-  emit('vc:snapshot', { snapshot });
+function start(): void {
+  let canvas: Canvas | null = null;
+  let snapshot: ProjectSnapshot | null = null;
+  // el WebSocket se abre antes de pedir la foto: lo que llegue mientras tanto se encola (web/sync.ts)
+  const sync = createPatchSync<ProjectSnapshot, SnapshotPatch>((s, p) => applyPatch(s, p));
+  let fetching: Promise<void> | null = null;
+  let generation = 0;
 
-  let delay = 500;
-  let refetching = false;
-  let pending: SnapshotPatch[] = [];
-
-  const applyOne = (p: SnapshotPatch): void => {
-    const prev = snapshot;
-    snapshot = applyPatch(prev, p);
-    canvas.update(snapshot, changedIds(prev, p));
-    emit('vc:snapshot', { snapshot });
+  const show = (next: ProjectSnapshot, changed: Set<NodeId>): void => {
+    snapshot = next;
+    if (canvas === null) {
+      canvas = createCanvas(document.getElementById('vc-canvas')!, next);
+      (window as unknown as { vibechecker?: { canvas: Canvas; snapshot: () => ProjectSnapshot | null } }).vibechecker = {
+        canvas,
+        snapshot: () => snapshot,
+      };
+    } else canvas.update(next, changed);
+    emit('vc:snapshot', { snapshot: next });
   };
 
-  const connect = (reconnect: boolean): void => {
+  /** Pide la foto completa y aplica encima los patches encolados. */
+  const resync = (): Promise<void> => {
+    const gen = ++generation;
+    sync.begin();
+    fetching = Promise.all([getSnapshot(), canvas === null ? fontsReady() : Promise.resolve()])
+      .then(([s]) => {
+        if (gen !== generation) return; // una sincronización más nueva la reemplaza
+        const prev = snapshot;
+        const next = sync.end(s);
+        const changed = new Set<NodeId>();
+        if (prev) {
+          const keys = new Set([...Object.keys(prev.sessionChanges), ...Object.keys(next.sessionChanges)]);
+          for (const id of keys) if (prev.sessionChanges[id] !== next.sessionChanges[id]) changed.add(id);
+        }
+        showNotice(null);
+        show(next, changed);
+      })
+      .catch((e: unknown) => {
+        if (gen !== generation) return;
+        sync.fail();
+        if (canvas === null) {
+          if (e instanceof ApiError && e.status === 403) {
+            showMessage('Sin acceso: abre la dirección que mostró vibechecker al arrancar (incluye la llave).');
+          } else showMessage(`No se pudo cargar el mapa: ${errorText(e)}`);
+        } else showNotice(`No se pudo actualizar el mapa: ${errorText(e)}. Se reintenta al reconectar.`);
+      })
+      .finally(() => {
+        if (gen === generation) fetching = null;
+      });
+    return fetching;
+  };
+
+  let delay = RECONNECT_BASE_MS / 2;
+  const connect = (): void => {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(`${proto}//${location.host}/ws`);
+    let openedAt: number | null = null;
     ws.addEventListener('open', () => {
-      delay = 500;
+      openedAt = Date.now();
       emit('vc:connection', { state: 'open' });
-      if (!reconnect) return;
-      // pudimos perder patches: foto completa; los que lleguen mientras tanto se aplican después
-      refetching = true;
-      pending = [];
-      getSnapshot()
-        .then((s) => {
-          const prev = snapshot;
-          snapshot = s;
-          const changed = new Set<NodeId>();
-          for (const [id, c] of Object.entries(s.sessionChanges)) if (prev.sessionChanges[id] !== c) changed.add(id);
-          canvas.update(snapshot, changed);
-          emit('vc:snapshot', { snapshot });
-        })
-        .catch(() => { /* el siguiente patch o reconexión lo arregla */ })
-        .finally(() => {
-          refetching = false;
-          const queued = pending;
-          pending = [];
-          for (const p of queued) applyOne(p);
-        });
+      // primera apertura o reconexión: foto completa (pudimos perder patches) + cola
+      void resync();
     });
     ws.addEventListener('message', (ev) => {
       let msg: ServerMessage;
@@ -116,20 +144,24 @@ async function start(): Promise<void> {
         return;
       }
       if (msg.type === 'patch') {
-        if (refetching) pending.push(msg.patch);
-        else applyOne(msg.patch);
+        const prev = snapshot;
+        const next = sync.push(msg.patch);
+        if (next !== null && prev !== null) show(next, changedIds(prev, msg.patch));
       } else if (msg.type === 'branch-changed') {
         emit('vc:branch-changed', { from: msg.from, to: msg.to });
       }
     });
     ws.addEventListener('close', () => {
       emit('vc:connection', { state: 'closed' });
-      const wait = delay + Math.random() * 250;
-      delay = Math.min(delay * 2, 10_000);
-      setTimeout(() => connect(true), wait);
+      delay = reconnectDelay(delay, openedAt === null ? 0 : Date.now() - openedAt);
+      setTimeout(connect, delay + Math.random() * 250);
     });
   };
-  connect(false);
+  connect();
+  // si el WebSocket tarda (o no hay llave), se muestra igual lo que se pueda
+  setTimeout(() => {
+    if (snapshot === null && fetching === null) void resync();
+  }, 2000);
 }
 
-void start();
+start();

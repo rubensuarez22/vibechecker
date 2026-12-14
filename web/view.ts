@@ -124,15 +124,21 @@ export function visibleGraph(s: ProjectSnapshot, v: ViewState): { nodes: ViewNod
   }
   for (const c of children.values()) c.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
-  // Filtro de origen: el nodo y todos sus ancestros visibles deben pasar.
+  // Filtro de origen (R10): un grupo o franja se ve si algún descendiente pasa; un tipo o miembro,
+  // si su origen pasa y también su contenedor no-grupo (el tipo de un miembro).
+  const isContainer = (id: NodeId): boolean => lanes.has(id) || all.get(id)?.kind === 'group';
   const passMemo = new Map<NodeId, boolean>();
   const passes = (id: NodeId): boolean => {
     const m = passMemo.get(id);
     if (m !== undefined) return m;
-    const n = all.get(id);
-    const own = n ? v.origins.has(n.origin) : lanes.has(id);
-    const p = vparent.get(id) ?? null;
-    const r = own && (p === null || passes(p));
+    passMemo.set(id, false); // corta ciclos de padres mal formados
+    let r: boolean;
+    if (isContainer(id)) r = (children.get(id) ?? []).some(passes);
+    else {
+      const n = all.get(id);
+      const p = vparent.get(id) ?? null;
+      r = n !== undefined && v.origins.has(n.origin) && (p === null || isContainer(p) || passes(p));
+    }
     passMemo.set(id, r);
     return r;
   };
@@ -185,12 +191,19 @@ export function visibleGraph(s: ProjectSnapshot, v: ViewState): { nodes: ViewNod
     return r;
   };
 
-  const violationByEdge = new Map<string, string>();
+  // Etiqueta con los nombres de capa de la config (`✕ Presentation → Data (rompe capas)`).
+  const layerLabel = (id: string): string => layerName.get(id)?.name ?? id;
+  const violationByEdge = new Map<string, { label: string; count: number }>();
   const unresolvedViolations: string[] = [];
   for (const viol of s.violations) {
     // las de llamadas sin resolver no tienen arista (edgeId sintético): cuentan en la insignia del nodo
-    if (viol.unresolved !== undefined) unresolvedViolations.push(viol.unresolved);
-    else if (!violationByEdge.has(viol.edgeId)) violationByEdge.set(viol.edgeId, viol.label);
+    if (viol.unresolved !== undefined) {
+      unresolvedViolations.push(viol.unresolved);
+      continue;
+    }
+    const cur = violationByEdge.get(viol.edgeId);
+    if (cur) cur.count++;
+    else violationByEdge.set(viol.edgeId, { label: `✕ ${layerLabel(viol.fromLayer)} → ${layerLabel(viol.toLayer)} (rompe capas)`, count: 1 });
   }
 
   const unresolvedBy = new Map<NodeId, number>();
@@ -210,7 +223,7 @@ export function visibleGraph(s: ProjectSnapshot, v: ViewState): { nodes: ViewNod
     const viol = violationByEdge.get(e.id);
     const a = rep(e.from);
     const b = rep(e.to);
-    if (viol !== undefined) violationsBy.set(a, (violationsBy.get(a) ?? 0) + 1);
+    if (viol !== undefined) violationsBy.set(a, (violationsBy.get(a) ?? 0) + viol.count);
     if (a === b) continue; // interna de un nodo colapsado
     const id = `${a}->${b}`;
     let g = aggs.get(id);
@@ -226,7 +239,7 @@ export function visibleGraph(s: ProjectSnapshot, v: ViewState): { nodes: ViewNod
     g.kinds.add(e.kind);
     if (CONF_RANK[e.confidence] < CONF_RANK[x.confidence]) x.confidence = e.confidence;
     if (e.confidence === 'confirmed') x.confirmedCount = (x.confirmedCount ?? 0) + 1;
-    if (viol !== undefined && x.violation === undefined) x.violation = viol;
+    if (viol !== undefined && x.violation === undefined) x.violation = viol.label;
     if (e.awaitingConfirmation) x.awaiting = true;
     const tf = typeOf(e.from);
     const tt = typeOf(e.to);
@@ -312,7 +325,8 @@ export function visibleGraph(s: ProjectSnapshot, v: ViewState): { nodes: ViewNod
       health,
       glyph: HEALTH_GLYPH[health],
       hasChildren: passingChildren(id).length > 0,
-      inCycle: cycleNodes.has(id),
+      // colapsado, representa los ciclos de sus tipos
+      inCycle: cycleNodes.has(id) || (!open && desc.some((d) => cycleNodes.has(d))),
       violationOnNode: viols > 0,
       unresolved: unresolvedBy.get(id) ?? 0,
       violations: viols,
@@ -359,6 +373,7 @@ export function nodeSubtitle(n: ViewNode): TextPart[] {
   const parts: TextPart[] = [];
   if (n.kind === 'group') {
     parts.push({ text: `${n.typeCount} ${n.typeCount === 1 ? 'tipo' : 'tipos'}`, tone: 'muted' });
+    if (n.inCycle) parts.push({ text: ' · ↻ en ciclo', tone: 'muted' });
   } else {
     parts.push({ text: `${n.symbolKind ?? n.kind} · ${HEALTH_WORD[n.health]}`, tone: 'muted' });
     if (n.inCycle) parts.push({ text: ' · ↻ en ciclo', tone: 'muted' });

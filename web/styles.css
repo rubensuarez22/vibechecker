@@ -130,7 +130,8 @@ body {
 .vc-node .t-red { color: var(--vc-red); }
 .vc-node.ghost .l1 { color: var(--vc-muted); font-family: var(--vc-font-sans); font-weight: 400; }
 .vc-node .badge {
-  position: absolute; right: 8px; top: -8px; transform: translateY(-50%);
+  /* dentro del nodo, arriba a la derecha: nunca tapa el rótulo del grupo que lo contiene */
+  position: absolute; right: 8px; top: 6px;
   font: 500 11px/14px var(--vc-font-sans); padding: 2px 6px; border-radius: 2px;
   background: var(--vc-red-bg); color: var(--vc-red); border: 1px solid var(--vc-red);
 }
@@ -140,3 +141,9 @@ body {
 }
 .vc-node.open .l1 { top: 8px; color: var(--vc-text); }
 .vc-node.open .l2 { top: 22px; color: var(--vc-muted); }
+.vc-notice {
+  position: absolute; z-index: 5; left: 50%; top: 12px; transform: translateX(-50%); margin: 0;
+  padding: 6px 12px; border-radius: 2px; font: 500 11px/14px var(--vc-font-sans);
+  background: var(--vc-surface-2); color: var(--vc-text); border: 1px solid var(--vc-border);
+}
+#vc-main { position: relative; }

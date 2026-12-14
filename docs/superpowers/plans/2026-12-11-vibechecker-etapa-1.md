@@ -10,7 +10,7 @@
 
 El núcleo arma el grafo, aplica reglas y métricas, compara contra la línea base y empuja *patches* por WebSocket a una interfaz web (Vite + Cytoscape) servida en `127.0.0.1`.
 
-**Tech Stack:** Node ≥ 20, TypeScript estricto (ESM), vitest, web-tree-sitter + `tree-sitter-wasms` (gramática Swift), chokidar, ws, zod, open, Vite, cytoscape + cytoscape-fcose. Swift 6 / SwiftPM con `indexstore-db`.
+**Tech Stack:** Node ≥ 20, TypeScript estricto (ESM), vitest, web-tree-sitter 0.27.3 (fijado exacto; >= 0.25.3 corrige un cuelgue del core al final del archivo) + gramática Swift propia ABI 14 en `vendor/tree-sitter-swift/`, chokidar, ws, zod, open, Vite, cytoscape + cytoscape-fcose. Swift 6 / SwiftPM con `indexstore-db`.
 
 **Spec:** `docs/superpowers/specs/2026-12-11-vibechecker-design.md`. Esta etapa es la 1 de §10; Flujo, cobertura/CRAP, el paquete de reglas, los otros lenguajes, el plugin y mutation testing tienen planes propios.
 

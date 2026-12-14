@@ -1,11 +1,15 @@
 # Vendored tree-sitter-swift grammar (WASM)
 
-`tree-sitter-swift.wasm` is the Swift grammar compiled for `web-tree-sitter` 0.22.6.
+`tree-sitter-swift.wasm` is the Swift grammar (ABI 14) loaded with `web-tree-sitter` 0.27.3.
 
 - Source: npm `tree-sitter-swift@0.7.1` (MIT, see `LICENSE`) plus `scanner.patch`.
 - Built with `tree-sitter-cli@0.27.2` (`build --wasm`) from the package's pre-generated
-  `parser.c`, which is ABI 14: loadable by web-tree-sitter 0.22.6. Regenerating `parser.c`
-  with CLI 0.27 would produce ABI 15, which needs web-tree-sitter >= 0.25.
+  `parser.c`, which is ABI 14. web-tree-sitter 0.27.3 still loads ABI 14 grammars, so the
+  file did not change when the runtime moved up from 0.22.6. Regenerating `parser.c` with
+  CLI 0.27 would produce ABI 15 (needs web-tree-sitter >= 0.25; not done).
+- Why web-tree-sitter >= 0.25.3: older cores loop forever in error recovery at end of file
+  (tree-sitter PR #4257) on some half-typed inputs, e.g. `{e(){_`. With 0.27.3 those parse in
+  milliseconds; the 1 s per-file parse limit stays only as a backstop.
 - sha256: `d88fb0e5be846484b715ba6305c1f59a31533b7dfc06b4f6d899991496a182af`
 - Node names are the same as upstream 0.7.1.
 

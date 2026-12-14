@@ -1,8 +1,8 @@
-import type Parser from 'web-tree-sitter';
+import type { Node, Tree } from 'web-tree-sitter';
 import type { RawDecl } from '../analyzer.js';
 import type { SymbolKind } from '../../model/graph.js';
 
-type SyntaxNode = Parser.SyntaxNode;
+type SyntaxNode = Node;
 
 /** Una declaración junto con su nodo sintáctico (la reutiliza complexity.ts). */
 export interface DeclEntry { decl: RawDecl; node: SyntaxNode }
@@ -175,6 +175,6 @@ export function declEntries(root: SyntaxNode): DeclEntry[] {
   return out;
 }
 
-export function extractDecls(tree: Parser.Tree, _source: string): RawDecl[] {
+export function extractDecls(tree: Tree, _source: string): RawDecl[] {
   return declEntries(tree.rootNode).map((e) => e.decl);
 }

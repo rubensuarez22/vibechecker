@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import type { FastAnalyzer, FileFacts, ResolveContext } from '../../src/lang/analyzer.js';
 import type { GraphEdge, GraphNode } from '../../src/model/graph.js';
-import { loadSwiftFast } from '../../src/lang/swift/index.js';
+import { loadSwiftFast, setParseTimeoutMicrosForTests } from '../../src/lang/swift/index.js';
 import { loadSwiftParser } from '../../src/lang/treeSitter.js';
 import { extractDecls } from '../../src/lang/swift/declarations.js';
 import { extractRefs } from '../../src/lang/swift/references.js';
@@ -332,24 +332,48 @@ describe('fix round 1: parser acotado y árboles profundos', () => {
   const HANG = 'func f() {\n  r.save(id: 1) { _';
   const DEEP = 'struct A: P, Q<B> {\n  let b: B\n  var g: Box<Item>?\n  init(x: Int) { self.init(y: x) }\n  func f(x y: Repo, _ z: [Elem]) -> Ret where Ret: Foo {\n    let r = Repo()\n    r.save(id: 1) { _ in }\n    $0.go()\n  }\n}\n'.slice(0, 183);
 
-  it('clausura final a medio escribir que cuelga el parser: parseError y listas vacías en ~1 s', () => {
+  // Antes (web-tree-sitter < 0.25.3) estas entradas colgaban la recuperación de errores del core
+  // (tree-sitter PR #4257) y caían en el tope de 1 s. Ahora parsean al instante con el árbol
+  // tolerante a errores normal: no pasan por el tope.
+  it.each([
+    ['M.swift', '{e(){_'],
+    ['A.swift', HANG],
+  ])('entrada a medio escribir que colgaba el core (%s): parsea rápido, sin pasar por el tope', async (file, src) => {
+    fast.analyzeFile('W.swift', 'struct W {}\n'); // calentamiento
     const t0 = performance.now();
-    const f = fast.analyzeFile('A.swift', HANG);
-    expect(performance.now() - t0).toBeLessThan(2500);
-    expect(f).toEqual({ file: 'A.swift', decls: [], refs: [], stats: [], imports: [], debugRanges: [], parseError: true });
-    // el parser sigue sirviendo después
-    expect(fast.analyzeFile('B.swift', 'struct B {}\n').decls.map((d) => d.qualified)).toEqual(['B']);
-  }, 10_000);
-
-  it('entrada mínima que cuelga la gramática ({e(){_): parseError sin lanzar; el siguiente parse es correcto', () => {
-    let f: FileFacts | undefined;
-    expect(() => { f = fast.analyzeFile('M.swift', '{e(){_'); }).not.toThrow();
-    expect(f).toEqual({ file: 'M.swift', decls: [], refs: [], stats: [], imports: [], debugRanges: [], parseError: true });
+    const f = fast.analyzeFile(file, src);
+    expect(performance.now() - t0).toBeLessThan(200);
+    // Árbol tolerante normal (raíz ERROR con la llamada dentro), no un parse cancelado: aquí no
+    // hay declaraciones completas, así que analyzeFile da listas vacías con parseError.
+    expect(f).toEqual({ file, decls: [], refs: [], stats: [], imports: [], debugRanges: [], parseError: true });
+    const parser = await loadSwiftParser();
+    const t1 = performance.now();
+    const tree = parser.parse(src, null, { progressCallback: () => performance.now() - t1 > 1000 });
+    expect(tree).not.toBeNull();
+    expect(tree!.rootNode.hasError).toBe(true);
+    expect(tree!.rootNode.descendantsOfType('call_expression')).toHaveLength(1);
+    tree!.delete();
     const ok = fast.analyzeFile('Cache.swift', 'final class Cache {\n  var store: Store?\n  func load() {}\n}\n');
     expect(ok.parseError).toBe(false);
     expect(ok.decls.map((d) => d.qualified)).toEqual(['Cache', 'Cache.store', 'Cache.load()']);
     expect(ok.refs).toEqual([{ fromQualified: 'Cache.store', kind: 'type', name: 'Store', line: 2 }]);
     expect(ok.stats).toEqual([{ qualified: 'Cache.load()', lines: 1, complexity: 1 }]);
+  }, 10_000);
+
+  it('el tope de tiempo sigue de respaldo: al agotarse, parseError y listas vacías; el parser sigue sirviendo', () => {
+    const big = Array.from({ length: 3000 }, (_, i) => `struct S${i} { func f() { g(${i}) } }`).join('\n') + '\n';
+    setParseTimeoutMicrosForTests(1);
+    let f: FileFacts | undefined;
+    try {
+      expect(() => { f = fast.analyzeFile('Big.swift', big); }).not.toThrow();
+    } finally {
+      setParseTimeoutMicrosForTests(undefined);
+    }
+    expect(f).toEqual({ file: 'Big.swift', decls: [], refs: [], stats: [], imports: [], debugRanges: [], parseError: true });
+    const ok = fast.analyzeFile('Big.swift', big);
+    expect(ok.parseError).toBe(false);
+    expect(ok.decls).toHaveLength(6000);
+    expect(fast.analyzeFile('B.swift', 'struct B {}\n').decls.map((d) => d.qualified)).toEqual(['B']);
   }, 10_000);
 
   it('árbol patológicamente profundo: analyzeFile no lanza', () => {
@@ -359,13 +383,13 @@ describe('fix round 1: parser acotado y árboles profundos', () => {
   it('extractRefs es iterativo: 5000 llamadas encadenadas y 5000 clausuras anidadas', async () => {
     const parser = await loadSwiftParser();
     const chain = 'struct A {\n  func f() {\n    v' + '.m()'.repeat(5000) + '\n  }\n}\n';
-    let tree = parser.parse(chain);
+    let tree = parser.parse(chain)!;
     const refs = extractRefs(tree, extractDecls(tree, chain));
     tree.delete();
     expect(refs).toHaveLength(5000);
     expect(refs.every((r) => r.kind === 'member-call' && r.name === 'm' && r.fromQualified === 'A.f()')).toBe(true);
     const nested = 'struct A {\n  func f() {\n' + '{ '.repeat(5000) + 'x.y()' + ' }'.repeat(5000) + '\n  }\n}\n';
-    tree = parser.parse(nested);
+    tree = parser.parse(nested)!;
     const deep = extractRefs(tree, extractDecls(tree, nested));
     tree.delete();
     expect(deep.map((r) => `${r.fromQualified}|${r.name}`)).toEqual(['A.f()|y']);

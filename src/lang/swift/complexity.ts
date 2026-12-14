@@ -1,8 +1,8 @@
-import type Parser from 'web-tree-sitter';
+import type { Node, Tree } from 'web-tree-sitter';
 import type { FunctionStats } from '../analyzer.js';
 import { declEntries, signatureOf } from './declarations.js';
 
-type SyntaxNode = Parser.SyntaxNode;
+type SyntaxNode = Node;
 
 const BRANCH_NODES = new Set([
   'if_statement', 'guard_statement', 'for_statement', 'while_statement', 'repeat_while_statement',
@@ -31,7 +31,7 @@ function countBranches(body: SyntaxNode, nested: SyntaxNode[]): number {
 }
 
 /** Tamaño y complejidad ciclomática por función e inicializador (con cuerpo). */
-export function functionStats(tree: Parser.Tree): FunctionStats[] {
+export function functionStats(tree: Tree): FunctionStats[] {
   const out: FunctionStats[] = [];
 
   // Cada función, y después sus anidadas en orden (preorden), sin recursión.

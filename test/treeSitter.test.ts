@@ -6,7 +6,7 @@ import { loadSwiftParser } from '../src/lang/treeSitter.js';
 describe('tree-sitter Swift', () => {
   it('parsea Swift y encuentra una struct', async () => {
     const p = await loadSwiftParser();
-    const tree = p.parse('struct Order { let items: [String] }');
+    const tree = p.parse('struct Order { let items: [String] }')!;
     expect(tree.rootNode.hasError).toBe(false);
     // tree-sitter-swift modela struct como class_declaration
     expect(tree.rootNode.descendantsOfType('class_declaration').length).toBe(1);
@@ -43,11 +43,11 @@ describe('tree-sitter Swift: regresión del scanner externo', () => {
 
   it('alterna fuentes distintas 100 veces sin ERROR/MISSING y con estructura esperada', async () => {
     const p = await loadSwiftParser();
-    const expected = p.parse(source).rootNode.descendantsOfType('class_declaration').length;
+    const expected = p.parse(source)!.rootNode.descendantsOfType('class_declaration').length;
     expect(expected).toBeGreaterThan(0);
     for (let i = 0; i < 100; i++) {
       for (const s of sources) {
-        const root = p.parse(s.code).rootNode;
+        const root = p.parse(s.code)!.rootNode;
         expect(root.hasError, `${s.name} #${i}`).toBe(false);
         const want = s.count === -1 ? expected : s.count;
         expect(root.descendantsOfType(s.type).length, `${s.name} #${i}`).toBe(want);
@@ -60,6 +60,6 @@ describe('tree-sitter Swift: regresión del scanner externo', () => {
     const p = await loadSwiftParser();
     p.parse(source);
     const raw = 'let s = #"a "quoted" \\(x) value"#\nlet t = 1\n';
-    expect(p.parse(raw).rootNode.hasError).toBe(false);
+    expect(p.parse(raw)!.rootNode.hasError).toBe(false);
   });
 });

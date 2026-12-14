@@ -1,8 +1,8 @@
-import type Parser from 'web-tree-sitter';
+import type { Node, Tree } from 'web-tree-sitter';
 import type { RawDecl, RawRef } from '../analyzer.js';
 import { signatureOf, typeNameOf } from './declarations.js';
 
-type SyntaxNode = Parser.SyntaxNode;
+type SyntaxNode = Node;
 
 /** Etiqueta de una clausura final (`f { … }`): en la resolución casa con cualquier etiqueta. */
 export const TRAILING_LABEL = '*';
@@ -174,7 +174,7 @@ const child = (s: Scope): Scope => ({ ...s, locals: { vars: new Map(), parent: s
  * (propiedad, función, init o tipo). Lo que no está dentro de ningún decl se ignora.
  * Recorrido iterativo (pila explícita): no desborda con árboles muy profundos.
  */
-export function extractRefs(tree: Parser.Tree, decls: RawDecl[]): RawRef[] {
+export function extractRefs(tree: Tree, decls: RawDecl[]): RawRef[] {
   const refs: RawRef[] = [];
 
   // Decls por (tipo, líneas, nombre) para reconocer su nodo sintáctico durante el recorrido.

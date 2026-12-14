@@ -1,4 +1,4 @@
-import type Parser from 'web-tree-sitter';
+import type { Node, Parser, Tree } from 'web-tree-sitter';
 import type { FastAnalyzer, FileFacts } from '../analyzer.js';
 import { loadSwiftParser } from '../treeSitter.js';
 import { functionStats } from './complexity.js';
@@ -12,10 +12,16 @@ export const MAX_FILE_BYTES = 1_000_000;
 /** Tope por archivo para el parser (µs); si se agota, el archivo queda con parseError. */
 export const PARSE_TIMEOUT_MICROS = 1_000_000;
 
+let timeoutMicros = PARSE_TIMEOUT_MICROS;
+/** Solo tests: cambia el tope de parseo (`undefined` restaura PARSE_TIMEOUT_MICROS). */
+export function setParseTimeoutMicrosForTests(micros: number | undefined): void {
+  timeoutMicros = micros ?? PARSE_TIMEOUT_MICROS;
+}
+
 let parser: Parser | undefined;
 
 /** Módulos importados (`import UIKit`, `import struct Foo.Bar` -> `Foo`), en orden. */
-function importsOf(root: Parser.SyntaxNode): string[] {
+function importsOf(root: Node): string[] {
   const out: string[] = [];
   for (const c of root.namedChildren) {
     if (c.type !== 'import_declaration') continue;
@@ -37,13 +43,14 @@ export const swiftFast: FastAnalyzer = {
       return { file: relFile, decls: [], refs: [], stats: [], imports: [], debugRanges: [], parseError: false, skipped: 'too-large' };
     }
     const failed: FileFacts = { file: relFile, decls: [], refs: [], stats: [], imports: [], debugRanges: [], parseError: true };
-    let tree: Parser.Tree | undefined;
+    let tree: Tree | null = null;
     try {
-      // Tope de tiempo: ciertos textos a medio escribir dejan a la gramática sin terminar.
-      // En web-tree-sitter 0.22.6, al agotarse parse() lanza "Parsing failed" (nunca devuelve
-      // null): lo atiende el catch.
-      parser.setTimeoutMicros(PARSE_TIMEOUT_MICROS);
-      tree = parser.parse(source);
+      // Tope de tiempo, solo de respaldo: desde web-tree-sitter 0.25.3 el core ya no se cuelga
+      // con textos a medio escribir. El progressCallback cancela devolviendo true; entonces
+      // parse() devuelve null.
+      const deadline = performance.now() + timeoutMicros / 1000;
+      tree = parser.parse(source, null, { progressCallback: () => performance.now() > deadline });
+      if (!tree) throw new Error('parse cancelado por tiempo');
       const decls = extractDecls(tree, source);
       return {
         file: relFile,

@@ -61,7 +61,7 @@ describe('bench generateProject', () => {
   it('generates syntactically valid Swift', async () => {
     const parser = await loadSwiftParser();
     for (const f of await swiftFiles(join(dir, 'Sources'))) {
-      const tree = parser.parse(await readFile(f, 'utf8'));
+      const tree = parser.parse(await readFile(f, 'utf8'))!;
       expect(tree.rootNode.hasError, f).toBe(false);
     }
   });

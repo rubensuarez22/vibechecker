@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, it, expect, beforeAll } from 'vitest';
-import type Parser from 'web-tree-sitter';
+import type { Parser } from 'web-tree-sitter';
 import { loadSwiftParser } from '../../src/lang/treeSitter.js';
 import { extractDecls, typeNameOf } from '../../src/lang/swift/declarations.js';
 
@@ -10,7 +10,7 @@ const fx = (p: string): string =>
 
 let parser: Parser;
 beforeAll(async () => { parser = await loadSwiftParser(); });
-const decls = (src: string) => extractDecls(parser.parse(src), src);
+const decls = (src: string) => extractDecls(parser.parse(src)!, src);
 
 describe('extractDecls', () => {
   it('PlaceOrderUseCase: tipo, propiedad y función', () => {

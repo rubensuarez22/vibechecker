@@ -1,13 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, it, expect, beforeAll } from 'vitest';
-import type Parser from 'web-tree-sitter';
+import type { Parser } from 'web-tree-sitter';
 import { loadSwiftParser } from '../../src/lang/treeSitter.js';
 import { functionStats } from '../../src/lang/swift/complexity.js';
 
 let parser: Parser;
 beforeAll(async () => { parser = await loadSwiftParser(); });
-const stats = (src: string) => functionStats(parser.parse(src));
+const stats = (src: string) => functionStats(parser.parse(src)!);
 
 describe('functionStats', () => {
   it('execute(items:) tiene complejidad 2 y lines = end - start + 1', () => {

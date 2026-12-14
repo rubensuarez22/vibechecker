@@ -1,7 +1,7 @@
 // Ayudantes puros del benchmark (spec §5.1): mediana, decisión de la compuerta y medidor de bloqueo.
 
 /** Metas de §5.1 en ms. No se relajan sin preguntar. */
-export const LIMITS = { open: 5000, patch: 1000, block: 50 } as const;
+export const LIMITS = { open: 5000, patch: 1000, block: 50, serve: 50 } as const;
 
 export function median(xs: readonly number[]): number {
   if (xs.length === 0) throw new Error('median: muestra vacía');
@@ -10,13 +10,18 @@ export function median(xs: readonly number[]): number {
   return s.length % 2 === 1 ? s[m]! : (s[m - 1]! + s[m]!) / 2;
 }
 
-/** Metas incumplidas. `block: null` = no se pudo medir (sin macOS o sin swift): no falla. */
-export function gateFailures(r: { open: number; patch: number; block: number | null }): string[] {
+/**
+ * Metas incumplidas. `block: null` = no aplica (sin macOS o sin swift): no falla.
+ * `block: 'unmeasurable'` = en macOS con swift no se pudo medir (ayudante, build o índice): falla.
+ */
+export function gateFailures(r: { open: number; patch: number; block: number | null | 'unmeasurable'; serve: number }): string[] {
   const out: string[] = [];
   const ms = (v: number) => `${Math.round(v)} ms`;
   if (r.open > LIMITS.open) out.push(`open ${ms(r.open)} > ${ms(LIMITS.open)}`);
   if (r.patch > LIMITS.patch) out.push(`patch ${ms(r.patch)} > ${ms(LIMITS.patch)}`);
-  if (r.block !== null && r.block > LIMITS.block) out.push(`exact-merge-max-block ${ms(r.block)} > ${ms(LIMITS.block)}`);
+  if (r.block === 'unmeasurable') out.push('exact-merge-max-block could not be measured on macOS with swift');
+  else if (r.block !== null && r.block > LIMITS.block) out.push(`exact-merge-max-block ${ms(r.block)} > ${ms(LIMITS.block)}`);
+  if (r.serve > LIMITS.serve) out.push(`snapshot-serve-max-block ${ms(r.serve)} > ${ms(LIMITS.serve)}`);
   return out;
 }
 

@@ -121,7 +121,7 @@ npm test          # vitest
 npm run bench     # performance gate on a generated ~800-file / 64 000-line SwiftPM project
 ```
 
-`npm run bench` prints `open`, `patch` (median of several edits) and `exact-merge-max-block`, and exits with 1 if the first map takes over 5 s, a save takes more than 1 s to reach the map, or the exact layer blocks the event loop for more than 50 ms. It generates its project in `bench/.work/` (git-ignored) and, on macOS, builds it once with `swift build` to get a real index; elsewhere the last value is `n/a`.
+`npm run bench` prints `open`, `patch` (median of several edits), `exact-merge-max-block` and `snapshot-serve-max-block`. It exits with 1 if the first map takes over 5 s, a save takes more than 1 s to reach the map, the exact layer blocks the event loop for more than 50 ms, or serving `GET /api/snapshot` blocks it for more than 50 ms. It generates its project in `bench/.work/` (git-ignored) and, on macOS, builds it once with `swift build` to get a real index. Without macOS or without `swift`, `exact-merge-max-block` is `n/a` and does not fail. On macOS with `swift`, a value that cannot be measured (index helper not built, `swift build` failed, nothing indexed) is `n/a (…)` and fails.
 
 A [Claude Code](https://claude.com/claude-code) plugin in this same repository will later open the map next to the chat, and let Claude check the map for new violations and cycles before it says it is done.
 

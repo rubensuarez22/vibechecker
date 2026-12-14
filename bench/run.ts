@@ -1,5 +1,6 @@
 // `npm run bench`: compuerta de rendimiento de §5.1 sobre un proyecto sintético del tamaño del de referencia.
-// Imprime `open`, `patch` (mediana) y `exact-merge-max-block`; sale con 1 si alguna meta falla.
+// Imprime `open`, `patch` (mediana), `exact-merge-max-block` y `snapshot-serve-max-block`; sale con 1
+// si alguna meta falla, o si en macOS con swift la capa exacta no se pudo medir.
 // Los detalles (máximos, tiempos del build y del índice) van a stderr con prefijo `#`.
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -8,7 +9,9 @@ import { dirname, join, relative } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { get } from 'node:http';
 import { ProjectSession } from '../src/core/session.js';
+import { startServer } from '../src/server/server.js';
 import { findHelper } from '../src/lang/swift/exactIndex.js';
 import { gateFailures, median, recordMaxDelay } from './gate.js';
 import { generateProject } from './generate.js';
@@ -106,7 +109,39 @@ const timeout = (t: number, msg: string): Promise<never> =>
   new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), t).unref());
 
 /** Mide la capa rápida: primer mapa y guardar → patch. */
-async function fastPhase(): Promise<{ open: number; patch: number; block: number }> {
+/** GET de la foto por el servidor real; se descarta el cuerpo. */
+function fetchSnapshot(origin: string, key: string): Promise<number> {
+  return new Promise((res, rej) => {
+    get(`${origin}/api/snapshot?key=${key}`, (r) => {
+      let n = 0;
+      r.on('data', (c: Buffer) => { n += c.length; });
+      r.on('end', () => (r.statusCode === 200 ? res(n) : rej(new Error(`GET /api/snapshot -> ${r.statusCode}`))));
+      r.on('error', rej);
+    }).on('error', rej);
+  });
+}
+
+/** Mayor bloqueo del bucle de eventos mientras el servidor entrega la foto (la primera sin caché). */
+async function servePhase(s: ProjectSession): Promise<number> {
+  const web = join(WORK, 'web');
+  await mkdir(web, { recursive: true });
+  await writeFile(join(web, 'index.html'), '<!doctype html><title>bench</title>');
+  const server = await startServer(s, { port: 0, webDir: web, exec: async () => {} });
+  const rec = recordMaxDelay(PERIOD_MS, performance.now());
+  const timer = setInterval(() => rec.tick(performance.now()), PERIOD_MS);
+  try {
+    const origin = new URL(server.url).origin;
+    let bytes = 0;
+    for (let i = 0; i < 3; i++) bytes = await fetchSnapshot(origin, server.key);
+    note(`snapshot served 3x (${(bytes / 1e6).toFixed(1)} MB each)`);
+    return rec.max();
+  } finally {
+    clearInterval(timer);
+    await server.close();
+  }
+}
+
+async function fastPhase(): Promise<{ open: number; patch: number; block: number; serve: number }> {
   const t0 = performance.now();
   const s = await ProjectSession.open(PROJECT, { watch: false, exact: false });
   const open = performance.now() - t0;
@@ -123,7 +158,8 @@ async function fastPhase(): Promise<{ open: number; patch: number; block: number
     }
     note(`patch samples: ${times.map(ms).join(', ')} (gate = median, max ${ms(Math.max(...times))})`);
     note(`max block during fast-only patches (reference, not gated): ${ms(rec.max())}`);
-    return { open, patch: median(times), block: rec.max() };
+    const serve = await servePhase(s);
+    return { open, patch: median(times), block: rec.max(), serve };
   } finally {
     await s.close();
   }
@@ -161,18 +197,26 @@ async function ensureIndex(): Promise<void> {
   note(`swift build in ${ms(performance.now() - t)}`);
 }
 
+/**
+ * Resultado de la capa exacta: un número, `n/a` que no cuenta (sin macOS o sin swift) o `n/a`
+ * que falla (en macOS con swift debería poder medirse).
+ */
+type ExactResult = number | { na: string; fatal: boolean };
+const naOk = (why: string): ExactResult => ({ na: why, fatal: false });
+const naFatal = (why: string): ExactResult => ({ na: why, fatal: true });
+
 /** Mayor bloqueo del bucle de eventos mientras corre la capa exacta (refresh + recálculos con hechos exactos). */
-async function exactPhase(): Promise<number | string> {
-  if (process.platform !== 'darwin') return `n/a (exact layer is macOS-only; platform ${process.platform})`;
-  if (!(await hasSwift())) return 'n/a (swift not found)';
+async function exactPhase(): Promise<ExactResult> {
+  if (process.platform !== 'darwin') return naOk(`exact layer is macOS-only; platform ${process.platform}`);
+  if (!(await hasSwift())) return naOk('swift not found');
   if (!(await findHelper())) {
-    note('warning: the index helper is not built (cd swift-helper && swift build -c release): the exact layer cannot load');
-    return 'n/a (index helper not built)';
+    note('the index helper is not built: run (cd swift-helper && swift build -c release)');
+    return naFatal('index helper not built');
   }
   try {
     await ensureIndex();
   } catch (e) {
-    if (e instanceof BuildFailed) return `n/a (swift build failed: ${e.message})`;
+    if (e instanceof BuildFailed) return naFatal(`swift build failed: ${e.message}`);
     throw e;
   }
   const s = await ProjectSession.open(PROJECT, { watch: false, exact: true });
@@ -184,9 +228,9 @@ async function exactPhase(): Promise<number | string> {
     await s.refreshExact();
     const refresh = performance.now() - t;
     const ex = s.snapshot().exact;
-    if (!ex.available) return `n/a (exact layer unavailable: ${ex.reason ?? 'unknown'})`;
+    if (!ex.available) return naFatal(`exact layer unavailable: ${ex.reason ?? 'unknown'}`);
     // sin archivos indexados la medida no ejercita la capa exacta: no se confía en ella
-    if (ex.indexedFiles === 0) return 'n/a (exact layer loaded but indexed no files)';
+    if (ex.indexedFiles === 0) return naFatal('exact layer loaded but indexed no files');
     const afterRefresh = rec.max();
     note(`exact refresh: ${ms(refresh)}, indexed ${ex.indexedFiles}, stale ${ex.staleFiles}, max block ${ms(afterRefresh)}`);
     rec.reset(performance.now());
@@ -201,15 +245,19 @@ async function exactPhase(): Promise<number | string> {
 
 async function main(): Promise<void> {
   await ensureProject();
-  const { open, patch, block: fastBlock } = await fastPhase();
+  const { open, patch, block: fastBlock, serve } = await fastPhase();
   console.log(`open: ${Math.round(open)} ms`);
   console.log(`patch: ${Math.round(patch)} ms`);
   const block = await exactPhase();
-  console.log(typeof block === 'number' ? `exact-merge-max-block: ${Math.round(block)} ms` : `exact-merge-max-block: ${block}`);
+  console.log(typeof block === 'number' ? `exact-merge-max-block: ${Math.round(block)} ms` : `exact-merge-max-block: n/a (${block.na})`);
+  console.log(`snapshot-serve-max-block: ${Math.round(serve)} ms`);
   if (typeof block === 'number') {
     note(`exact-phase max block ${ms(block)} vs fast-only ${ms(fastBlock)} (delta ${block - fastBlock >= 0 ? '+' : ''}${ms(block - fastBlock)})`);
   }
-  const failures = gateFailures({ open, patch, block: typeof block === 'number' ? block : null });
+  const failures = gateFailures({
+    open, patch, serve,
+    block: typeof block === 'number' ? block : block.fatal ? 'unmeasurable' : null,
+  });
   if (failures.length > 0) {
     note(`FAIL: ${failures.join('; ')}`);
     process.exitCode = 1;

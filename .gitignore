@@ -6,3 +6,4 @@ fixtures/**/.build/
 fixtures/**/.swiftpm/
 swift-helper/.build/
 swift-helper/.swiftpm/
+bench/.work/

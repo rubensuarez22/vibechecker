@@ -6,7 +6,7 @@ When an AI writes most of your code, reading every diff stops scaling. VibeCheck
 
 It is also meant for reviewing someone else's code: open a teammate's project and spot god classes, dependency cycles, views talking straight to the network, and tangled webs without reading a line.
 
-> **Status: design phase.** Nothing is usable yet. The approved design lives in [`docs/superpowers/specs/2026-12-11-vibechecker-design.md`](docs/superpowers/specs/2026-12-11-vibechecker-design.md) (in Spanish), with UI sketches in [`docs/superpowers/specs/bocetos/`](docs/superpowers/specs/bocetos/).
+> **Status: stage 1 (Swift).** The structure map for Swift projects works: fast and exact layers, live updates, layer violations, cycles and code health. See [Usage](#usage). The design lives in [`docs/superpowers/specs/2026-12-11-vibechecker-design.md`](docs/superpowers/specs/2026-12-11-vibechecker-design.md) (in Spanish), with UI sketches in [`docs/superpowers/specs/bocetos/`](docs/superpowers/specs/bocetos/).
 
 ## What it will do
 
@@ -42,15 +42,86 @@ Under the hood there are two layers. A **fast layer** ([tree-sitter](https://tre
 
 VibeChecker never runs a project's build (Gradle, cargo, Python environments) without your permission for that project.
 
-## Planned usage
+## Usage
+
+### Requirements
+
+- Node.js 20 or newer.
+- For the exact layer: macOS with Xcode (or a Swift toolchain), and the bundled index helper built once (see below). Without it, the map still works with the fast layer and says why the exact layer is off.
+
+### Run it
+
+VibeChecker is not published to npm yet. From a clone of this repository:
 
 ```bash
-npx vibechecker
+npm install
+npm run build
+# optional, macOS only: build the index helper for the exact layer
+(cd swift-helper && swift build -c release)
+
+npx vibechecker /path/to/MiApp            # or: node dist/cli.js /path/to/MiApp
+npx vibechecker /path/to/MiApp --port 4321 --no-open
 ```
 
-Run it in a project folder and the map opens in your browser. Everything runs locally: the server listens on `localhost` only, and no code leaves your machine.
+`vibechecker [dir] [--port N] [--no-open]`: `dir` defaults to the current folder, `--port` picks the port (a free one by default) and `--no-open` prints the URL instead of opening the browser. Stop it with Ctrl-C.
 
-A [Claude Code](https://claude.com/claude-code) plugin in this same repository will open the map next to the chat, and let Claude check the map for new violations and cycles before it says it is done.
+VibeChecker never builds your project. The exact layer reads the index that Xcode (or `swift build`) already wrote, so build in Xcode as usual and the map catches up.
+
+### What stage 1 does
+
+- **Swift only.** Files inside an Xcode target or SwiftPM target are mapped; `Package.swift`, `Pods/`, `.build/`, `DerivedData/` and scripts are left out. Test, debug-only (`#if DEBUG`) and other-target code is hidden by default and can be shown from the top bar.
+- **Fast layer + exact layer.** tree-sitter draws the map in seconds; Xcode's index store confirms or corrects it in the background. Arrows are solid (confirmed), dashed (probable) or dotted with "?" (ambiguous). A file edited after it was indexed goes back to probable/ambiguous with "esperando confirmación" (awaiting confirmation) until the index catches up, and the top bar shows how much of the map is confirmed.
+- **Structure view.** Groups (features or folders), layers, types and members, with dependencies, conformances, inheritance and instantiation.
+- **Layer violations, cycles and health.** Layers are guessed from paths and marked as guessed until you confirm them. Each node shows size, cyclomatic complexity, fan-in/fan-out and a health state that is never shown by color alone: ● healthy, ▲ warning, ✕ risk, ◌ no data, ⧖ out of date.
+- **Live session.** Saved files update the map in under a second; what changed since the session started is highlighted, deleted code stays as a ghost, and switching git branches is detected.
+- **Inspector** with metrics, connections and an "open in editor" link (Xcode, VS Code or Cursor) at the exact line.
+
+### Privacy
+
+Everything runs on your machine. The server listens on `127.0.0.1` only, and every request needs the random key in the URL it prints (anything without it gets 403). No code or data is sent anywhere, and the fonts are bundled locally (no CDN).
+
+### Configuration: `.vibechecker.json`
+
+Optional, at the root of the analyzed project. Assigning a folder to a layer from the UI writes it for you; commit it to share it with your team.
+
+```json
+{
+  "version": 1,
+  "layers": [
+    { "id": "presentation", "name": "Presentation", "paths": ["MiApp/Checkout/Presentation/**"], "confirmed": true },
+    { "id": "domain", "name": "Domain", "paths": ["MiApp/Checkout/Domain/**"], "confirmed": true },
+    { "id": "data", "name": "Data", "paths": [], "confirmed": false },
+    { "id": "app", "name": "App", "paths": [], "confirmed": false }
+  ],
+  "allow": { "presentation": ["domain"], "data": ["domain"], "domain": [], "app": ["*"] },
+  "grouping": { "mode": "auto" },
+  "thresholds": { "complexity": [10, 20], "functionLines": [40, 80], "typeLines": [300, 600], "crap": [15, 30] },
+  "editor": "xed",
+  "maxAmbiguousCandidates": 5
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `layers` | Layer ids, names and path globs. `confirmed: false` means "guessed". |
+| `allow` | Which layers each layer may depend on (`*` = any). Anything else is a violation. |
+| `grouping.mode` | `auto`, `feature`, `layer` or `folders`. |
+| `thresholds` | `[warning, risk]` limits for complexity, lines per function, lines per type and CRAP (no CRAP data yet in stage 1). |
+| `editor` | Optional: `xed`, `code` or `cursor` for "open in editor". |
+| `maxAmbiguousCandidates` | A call with more possible targets than this (default 5) is not drawn; it is listed as unresolved instead. |
+
+If the file is invalid, VibeChecker warns, uses the defaults and does not overwrite it.
+
+### Development
+
+```bash
+npm test          # vitest
+npm run bench     # performance gate on a generated ~800-file / 64 000-line SwiftPM project
+```
+
+`npm run bench` prints `open`, `patch` (median of several edits) and `exact-merge-max-block`, and exits with 1 if the first map takes over 5 s, a save takes more than 1 s to reach the map, or the exact layer blocks the event loop for more than 50 ms. It generates its project in `bench/.work/` (git-ignored) and, on macOS, builds it once with `swift build` to get a real index; elsewhere the last value is `n/a`.
+
+A [Claude Code](https://claude.com/claude-code) plugin in this same repository will later open the map next to the chat, and let Claude check the map for new violations and cycles before it says it is done.
 
 ## Roadmap
 

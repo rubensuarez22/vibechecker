@@ -52,6 +52,13 @@ afterEach(async () => {
 describe('server', () => {
   beforeEach(async () => { await boot(); });
 
+  it('serves the snapshot byte-identical to JSON.stringify, with its length', async () => {
+    const res = await fetch(q('/api/snapshot'));
+    const body = await res.text();
+    expect(body).toBe(JSON.stringify(session.snapshot()));
+    expect(Number(res.headers.get('content-length'))).toBe(Buffer.byteLength(body));
+  });
+
   it('requires the key and sets an HttpOnly SameSite=Strict cookie', async () => {
     expect((await fetch(`${base()}/api/snapshot`)).status).toBe(403);
     const res = await fetch(q('/api/snapshot'));

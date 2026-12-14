@@ -9,6 +9,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { z } from 'zod';
 import type { ProjectSession } from '../core/session.js';
 import { defaultExecutor, openInEditor, type Executor } from './openInEditor.js';
+import { snapshotJson } from './snapshotJson.js';
 
 const MAX_BODY = 64 * 1024;
 const COOKIE_PREFIX = 'vc_key_'; // las cookies ignoran el puerto: un nombre por instancia
@@ -81,6 +82,20 @@ function send(res: ServerResponse, status: number, body?: unknown, headers: Reco
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers }).end(text);
 }
 
+/** La foto, serializada por pasos (y compartida entre peticiones de la misma foto). */
+async function sendSnapshot(res: ServerResponse, session: ProjectSession, headers: Record<string, string | string[]>): Promise<void> {
+  const chunks = await snapshotJson(session.snapshot());
+  const length = chunks.reduce((n, c) => n + c.length, 0);
+  res.writeHead(200, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-length': String(length),
+    ...headers,
+  });
+  for (const c of chunks) res.write(c);
+  res.end();
+}
+
 export async function startServer(
   session: ProjectSession,
   opts: { port?: number; webDir: string; exec?: Executor },
@@ -128,7 +143,7 @@ export async function startServer(
     const method = req.method ?? 'GET';
 
     if (method === 'GET') {
-      if (path === '/api/snapshot') return send(res, 200, session.snapshot(), headers);
+      if (path === '/api/snapshot') return sendSnapshot(res, session, headers);
       if (path === '/' || path === '/index.html') {
         for (const [k, v] of Object.entries(headers)) res.setHeader(k, v);
         return serveStatic(res, '/index.html');

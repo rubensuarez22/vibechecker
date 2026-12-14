@@ -54,18 +54,22 @@ export function receiverTypeOf(node: SyntaxNode | null | undefined): string | un
   return n.text; // type_identifier, o funciones/tuplas (nunca un tipo del proyecto)
 }
 
-/** Ruta de tipo en una expresión: `Foo` o `Outer.Inner` (solo identificadores en mayúscula). */
+/**
+ * Ruta de tipo en una expresión: `Foo`, `Outer.Inner` u `os.Logger` (cadena de identificadores
+ * cuyo último segmento va en mayúscula; la cabeza puede ser un módulo en minúscula). La ruta
+ * completa se conserva para que `os.Logger` no caiga en un `Logger` del proyecto.
+ */
 function typePath(e: SyntaxNode | null | undefined): string | undefined {
   const parts: string[] = [];
   for (let n = e; n;) {
     if (n.type === 'simple_identifier') {
-      if (!isUpper(n.text)) return undefined;
+      if (parts.length === 0 && !isUpper(n.text)) return undefined;
       parts.push(n.text);
       return parts.reverse().join('.');
     }
     if (n.type !== 'navigation_expression') return undefined;
     const m = n.childForFieldName('suffix')?.childForFieldName('suffix');
-    if (!m || !isUpper(m.text)) return undefined;
+    if (!m || m.type !== 'simple_identifier' || (parts.length === 0 && !isUpper(m.text))) return undefined;
     parts.push(m.text);
     n = n.childForFieldName('target');
   }
@@ -245,8 +249,11 @@ export function extractRefs(tree: Parser.Tree, decls: RawDecl[]): RawRef[] {
     inferredTypeOf(v, s.generics) ?? receiverOf(v, s);
 
   /** Ligaduras de las condiciones de if/guard/while: `let x = v`, `let x` (abreviado) y `case let`. */
-  const conditionBindings = (n: SyntaxNode, s: Scope): [string, string | undefined][] => {
+  const conditionBindings = (n: SyntaxNode, outer: Scope): [string, string | undefined][] => {
     const out: [string, string | undefined][] = [];
+    // `if let a = o, let b = a`: cada valor ve las ligaduras anteriores de la misma condición
+    const s = child(outer);
+    const bind = (k: string, t: string | undefined): void => { out.push([k, t]); s.locals!.vars.set(k, t); };
     for (let i = 0; i < n.childCount; i++) {
       const field = n.fieldNameForChild(i);
       const c = n.child(i)!;
@@ -254,12 +261,12 @@ export function extractRefs(tree: Parser.Tree, decls: RawDecl[]): RawRef[] {
         const next = n.child(i + 1);
         if (next?.type === '=') {
           const value = n.child(i + 2);
-          out.push([c.text, value ? typeOfValue(value, s) : undefined]);
+          bind(c.text, value ? typeOfValue(value, s) : undefined);
         } else {
-          out.push([c.text, typeOfName(c.text, s).type]); // `if let x {`
+          bind(c.text, typeOfName(c.text, s).type); // `if let x {`
         }
       } else if (field === 'condition' && c.type === 'pattern') {
-        for (const name of casePatternNames(c)) out.push([name, undefined]);
+        for (const name of casePatternNames(c)) bind(name, undefined);
       }
     }
     return out;
@@ -338,7 +345,11 @@ export function extractRefs(tree: Parser.Tree, decls: RawDecl[]): RawRef[] {
       const target = callee.childForFieldName('target');
       const m = callee.childForFieldName('suffix')?.childForFieldName('suffix');
       if (target && m?.type === 'simple_identifier') {
-        if (isUpper(m.text)) emit(s, { kind: 'construct', name: typePath(callee) ?? m.text, line: line(m) }); // Outer.Inner(…)
+        if (isUpper(m.text)) {
+          // Outer.Inner(…) / os.Logger(…): ruta completa; si la cabeza no es una ruta de tipo, nada
+          const path = typePath(callee);
+          if (path) emit(s, { kind: 'construct', name: path, line: line(m) });
+        }
         else if (target.type === 'self_expression') emit(s, { kind: 'call', name: m.text, labels, line: line(m) });
         else if (target.type !== 'super_expression') {
           const receiver = receiverOf(target, s);
@@ -365,11 +376,13 @@ export function extractRefs(tree: Parser.Tree, decls: RawDecl[]): RawRef[] {
     const inner = child(s);
     for (const [k, t] of conditionBindings(n, s)) inner.locals!.vars.set(k, t);
     const tasks: Task[] = [];
+    let inElse = false; // la rama else no ve lo ligado en las condiciones
     for (let i = 0; i < n.childCount; i++) {
       const c = n.child(i)!;
+      if (c.type === 'else') inElse = true;
       if (!c.isNamed) continue;
       const field = n.fieldNameForChild(i);
-      tasks.push({ n: c, s: field === 'condition' || field === 'bound_identifier' ? s : inner });
+      tasks.push({ n: c, s: inElse || field === 'condition' || field === 'bound_identifier' ? s : inner });
     }
     schedule(tasks);
   };

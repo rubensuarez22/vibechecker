@@ -40,9 +40,10 @@ export const swiftFast: FastAnalyzer = {
     let tree: Parser.Tree | undefined;
     try {
       // Tope de tiempo: ciertos textos a medio escribir dejan a la gramática sin terminar.
+      // En web-tree-sitter 0.22.6, al agotarse parse() lanza "Parsing failed" (nunca devuelve
+      // null): lo atiende el catch.
       parser.setTimeoutMicros(PARSE_TIMEOUT_MICROS);
-      tree = parser.parse(source) ?? undefined;
-      if (!tree) { parser.reset(); return failed; }
+      tree = parser.parse(source);
       const decls = extractDecls(tree, source);
       return {
         file: relFile,
@@ -54,6 +55,8 @@ export const swiftFast: FastAnalyzer = {
         parseError: tree.rootNode.hasError,
       };
     } catch {
+      // reset() es obligatorio: sin él, el siguiente parse retoma la pila de recuperación vieja
+      // y construye un árbol enorme.
       // Tiempo agotado o árbol que un extractor no puede recorrer: el llamador conserva los
       // últimos hechos buenos del archivo cuando ve parseError.
       parser.reset();

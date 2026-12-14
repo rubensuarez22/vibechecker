@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -340,6 +341,17 @@ describe('fix round 1: parser acotado y árboles profundos', () => {
     expect(fast.analyzeFile('B.swift', 'struct B {}\n').decls.map((d) => d.qualified)).toEqual(['B']);
   }, 10_000);
 
+  it('entrada mínima que cuelga la gramática ({e(){_): parseError sin lanzar; el siguiente parse es correcto', () => {
+    let f: FileFacts | undefined;
+    expect(() => { f = fast.analyzeFile('M.swift', '{e(){_'); }).not.toThrow();
+    expect(f).toEqual({ file: 'M.swift', decls: [], refs: [], stats: [], imports: [], debugRanges: [], parseError: true });
+    const ok = fast.analyzeFile('Cache.swift', 'final class Cache {\n  var store: Store?\n  func load() {}\n}\n');
+    expect(ok.parseError).toBe(false);
+    expect(ok.decls.map((d) => d.qualified)).toEqual(['Cache', 'Cache.store', 'Cache.load()']);
+    expect(ok.refs).toEqual([{ fromQualified: 'Cache.store', kind: 'type', name: 'Store', line: 2 }]);
+    expect(ok.stats).toEqual([{ qualified: 'Cache.load()', lines: 1, complexity: 1 }]);
+  }, 10_000);
+
   it('árbol patológicamente profundo: analyzeFile no lanza', () => {
     expect(() => fast.analyzeFile('A.swift', DEEP)).not.toThrow();
   });
@@ -471,5 +483,67 @@ describe('supertipos calificados', () => {
     }).edges.filter((e) => e.kind === 'calls');
     expect(calls).toEqual([]);
   });
+});
+
+describe('fix round 3: constructores calificados, padres acíclicos, if-let/else', () => {
+  it('os.Logger(…) y os.Logger.make() no caen en el Logger del proyecto; let x: os.Logger tampoco', () => {
+    const { edges } = graphOf({
+      'Logger.swift': 'struct Logger {\n  static func make() {}\n}\n',
+      'L.swift': 'import os\nenum Log {\n  static func make() { _ = os.Logger(subsystem: "a", category: "b") }\n  static let net: os.Logger = os.Logger(subsystem: "a", category: "b")\n  static func g() { os.Logger.make() }\n  static func h() { let l = os.Logger(); l.make() }\n}\n',
+    });
+    expect(shape(edges)).toEqual([]);
+  });
+
+  it('las ligaduras de if let no se ven en la rama else', () => {
+    const { edges } = graphOf({
+      'Repo.swift': 'final class Repo {\n  func save() {}\n}\n',
+      'Other.swift': 'final class Other {\n  func save() {}\n}\n',
+      'A.swift': 'struct A {\n  let r: Repo\n  let o: Other?\n  func f() {\n    if let r = o { r.save() } else { r.save() }\n  }\n}\n',
+    });
+    expect(shape(edges.filter((e) => e.kind === 'calls'))).toEqual(shape([
+      { from: 'A.swift#A.f()', to: 'Other.swift#Other.save()', kind: 'calls', confidence: 'probable' },
+      { from: 'A.swift#A.f()', to: 'Repo.swift#Repo.save()', kind: 'calls', confidence: 'probable' },
+    ]));
+  });
+
+  it('if let encadenado: cada ligadura ve las anteriores', () => {
+    const { edges } = graphOf({
+      'Repo.swift': 'final class Repo {\n  func save() {}\n}\n',
+      'Other.swift': 'final class Other {\n  func save() {}\n}\n',
+      'A.swift': 'struct A {\n  let o: Other?\n  func f() {\n    if let a = o, let b = a { b.save() }\n  }\n}\n',
+    });
+    expect(shape(edges.filter((e) => e.kind === 'calls'))).toEqual([
+      { from: 'A.swift#A.f()', to: 'Other.swift#Other.save()', kind: 'calls', confidence: 'probable' },
+    ]);
+  });
+
+  it('extensiones anidadas mutuas entre archivos: sin ciclo de padres y resolve termina', () => {
+    // En un proceso aparte con tope de tiempo: si hubiera un ciclo, el recorrido de padres no acabaría.
+    const index = new URL('../../src/lang/swift/index.ts', import.meta.url).href;
+    const code = `
+      const { loadSwiftFast } = await import(${JSON.stringify(index)});
+      const fast = await loadSwiftFast();
+      const ctx = { sourceRootOf: () => '', place: () => ({ groups: [], layer: null, layerGuessed: false }), originOf: () => 'production' };
+      const src = { 'X.swift': 'extension B {\\n  struct A {}\\n}\\n', 'Y.swift': 'extension A {\\n  struct B {}\\n}\\n' };
+      const facts = new Map(Object.entries(src).map(([f, s]) => [f, fast.analyzeFile(f, s)]));
+      const { nodes } = fast.resolve(facts, ctx);
+      process.stdout.write(JSON.stringify(nodes.map((n) => [n.id, n.parent])));
+    `;
+    const r = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', code], { encoding: 'utf8', timeout: 20_000 });
+    expect(r.signal, 'resolve no terminó (ciclo de padres)').toBeNull();
+    expect(r.status, r.stderr).toBe(0);
+    const pairs = JSON.parse(r.stdout) as [string, string | null][];
+    const parent = new Map(pairs);
+    expect(parent.size).toBe(2);
+    for (const [id] of pairs) {
+      const seen = new Set<string>();
+      for (let p: string | null = id; p !== null; p = parent.get(p) ?? null) {
+        expect(seen.has(p)).toBe(false);
+        seen.add(p);
+      }
+    }
+    const index2 = new Map(pairs.map(([id], i) => [id, i]));
+    for (const [id, p] of pairs) if (p !== null) expect(index2.get(p)!).toBeLessThan(index2.get(id)!);
+  }, 30_000);
 });
 

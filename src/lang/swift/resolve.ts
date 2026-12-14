@@ -127,11 +127,26 @@ export function resolve(
   const ownerKey = (f: string, parentQ: string | null): string | null =>
     parentQ === null ? null : (extended(f, parentQ) ?? `ext:${parentQ}`);
 
+  /** Cadena de ancestros (sin el propio nodo), protegida contra ciclos. */
+  const ancestors = (id: NodeId): NodeId[] => {
+    const out: NodeId[] = [];
+    const seen = new Set<NodeId>([id]);
+    for (let p = nodes.get(id)?.parent ?? null; p !== null && !seen.has(p); p = nodes.get(p)?.parent ?? null) {
+      seen.add(p);
+      out.push(p);
+    }
+    return out;
+  };
+
   // ---- pasada 2: padres de los tipos, extensiones y miembros
   for (const [f, d] of typeDecls) {
     const fi = info.get(f)!;
-    const owner = d.parentQualified === null ? null : extended(f, d.parentQualified);
-    nodes.get(nodeId(f, d.qualified))!.parent = owner ?? leafGroup(fi);
+    const id = nodeId(f, d.qualified);
+    let owner = d.parentQualified === null ? null : extended(f, d.parentQualified);
+    // Extensiones anidadas mutuas (`extension B { struct A }` + `extension A { struct B }`):
+    // un padre que ya desciende del nodo crearía un ciclo; entonces cuelga del grupo.
+    if (owner !== null && (owner === id || ancestors(owner).includes(id))) owner = null;
+    nodes.get(id)!.parent = owner ?? leafGroup(fi);
   }
 
   const ownerOf = new Map<NodeId, string | null>();
@@ -188,8 +203,7 @@ export function resolve(
   };
 
   const selfOrAncestor = (target: NodeId, from: NodeId): boolean => {
-    for (let p: NodeId | null = from; p !== null; p = nodes.get(p)?.parent ?? null) if (p === target) return true;
-    return false;
+    return from === target || ancestors(from).includes(target);
   };
 
   const supers = new Map<NodeId, NodeId[]>();
@@ -277,7 +291,7 @@ export function resolve(
   const counts = new Map<NodeId, Map<Origin, number>>();
   for (const n of nodes.values()) {
     if (n.kind === 'group') continue;
-    for (let p = n.parent; p !== null; p = nodes.get(p)?.parent ?? null) {
+    for (const p of ancestors(n.id)) {
       if (nodes.get(p)?.kind !== 'group') continue;
       let c = counts.get(p);
       if (!c) { c = new Map(); counts.set(p, c); }
@@ -298,9 +312,11 @@ export function resolve(
   const depthOf = (id: NodeId): number => {
     const chain: NodeId[] = [];
     let d = 0;
-    for (let p: NodeId | null = id; p !== null; p = nodes.get(p)?.parent ?? null) {
+    const seen = new Set<NodeId>();
+    for (let p: NodeId | null = id; p !== null && !seen.has(p); p = nodes.get(p)?.parent ?? null) {
       const known = depth.get(p);
       if (known !== undefined) { d = known + 1; break; }
+      seen.add(p);
       chain.push(p);
     }
     for (let i = chain.length - 1; i >= 0; i--) depth.set(chain[i]!, d++);

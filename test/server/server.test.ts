@@ -1,5 +1,5 @@
 import { request } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { connect } from 'node:net';
 import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -20,6 +20,8 @@ let web: string;
 let session: ProjectSession;
 let server: Server;
 let exec: ReturnType<typeof vi.fn>;
+const port = () => Number(new URL(server.url).port);
+const cookieHeader = () => ({ cookie: `vc_key_${port()}=${server.key}` });
 const base = () => new URL(server.url).origin;
 const q = (p: string) => `${base()}${p}${p.includes('?') ? '&' : '?'}key=${server.key}`;
 const post = (p: string, body: unknown, key = true) =>
@@ -55,12 +57,12 @@ describe('server', () => {
     const res = await fetch(q('/api/snapshot'));
     expect(res.status).toBe(200);
     const cookie = res.headers.get('set-cookie') ?? '';
-    expect(cookie).toContain(`vc_key=${server.key}`);
+    expect(cookie).toContain(`vc_key_${port()}=${server.key}`);
     expect(cookie).toContain('HttpOnly');
     expect(cookie).toContain('SameSite=Strict');
     const body = (await res.json()) as { root: string; nodes: unknown[] };
     expect(body.nodes.length).toBeGreaterThan(0);
-    const viaCookie = await fetch(`${base()}/api/snapshot`, { headers: { cookie: `vc_key=${server.key}` } });
+    const viaCookie = await fetch(`${base()}/api/snapshot`, { headers: cookieHeader() });
     expect(viaCookie.status).toBe(200);
     expect((await fetch(`${base()}/api/snapshot?key=${'0'.repeat(64)}`)).status).toBe(403);
     expect((await fetch(`${base()}/api/snapshot?key=short`)).status).toBe(403);
@@ -84,11 +86,15 @@ describe('server', () => {
   });
 
   it('serves index.html and assets with content types', async () => {
-    const idx = await fetch(q('/'));
+    const redirect = await fetch(q('/'), { redirect: 'manual' });
+    expect(redirect.status).toBe(303);
+    expect(redirect.headers.get('location')).toBe('/');
+    expect(redirect.headers.get('set-cookie')).toContain('HttpOnly');
+    const idx = await fetch(`${base()}/`, { headers: cookieHeader() });
     expect(idx.status).toBe(200);
     expect(idx.headers.get('content-type')).toContain('text/html');
     expect(await idx.text()).toContain('<title>vc</title>');
-    const js = await fetch(q('/assets/app.js'));
+    const js = await fetch(q('/assets/app.js'), { headers: cookieHeader() });
     expect(js.headers.get('content-type')).toContain('text/javascript');
     expect((await fetch(q('/assets/app.css'))).headers.get('content-type')).toContain('text/css');
     expect((await fetch(q('/assets/nope.js'))).status).toBe(404);
@@ -103,6 +109,7 @@ describe('server', () => {
         r.end();
       });
       expect([403, 404]).toContain(status);
+      if (p.includes('%2F')) expect(status).toBe(403);
     }
   });
 
@@ -172,10 +179,73 @@ describe('server', () => {
     expect(err.message).toContain('403');
     const wrong = new WebSocket(`ws://127.0.0.1:${port}/ws?key=${'1'.repeat(64)}`);
     expect((await new Promise<Error>((ok) => wrong.on('error', ok))).message).toContain('403');
-    const good = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { cookie: `vc_key=${server.key}` } });
+    const good = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: cookieHeader() });
     await new Promise((ok) => good.once('open', ok));
+    const got = new Promise<{ type: string }>((ok) => good.once('message', (d) => ok(JSON.parse(String(d)))));
     good.send('{"type":"hack"}');
-    good.close();
+    good.send('x'.repeat(5000)); // over maxPayload: that socket is closed, the server lives
+    await new Promise((ok) => good.once('close', ok));
+    const again = new WebSocket(`ws://127.0.0.1:${port}/ws?key=${server.key}`);
+    await new Promise((ok) => again.once('open', ok));
+    const next = new Promise<{ type: string }>((ok) => again.once('message', (d) => ok(JSON.parse(String(d)))));
+    await writeFile(join(proj, ORDER), 'struct Order {\n    func zzz() {}\n}\n');
+    await session.fileChanged(ORDER);
+    expect((await next).type).toBe('patch');
+    void got;
+    again.close();
+  });
+
+  it('survives a keyless raw upgrade whose client then vanishes', async () => {
+    const p = port();
+    for (let i = 0; i < 100; i++) {
+      await new Promise<void>((ok) => {
+        const c = connect(p, '127.0.0.1', () => {
+          c.write(`GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${p}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`);
+          c.destroy();
+          ok();
+        });
+        c.on('error', () => ok());
+      });
+    }
+    await new Promise((r) => setTimeout(r, 200));
+    expect((await fetch(q('/api/snapshot'))).status).toBe(200);
+  });
+
+  it('rejects a WS upgrade from a foreign Origin even with the key', async () => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port()}/ws?key=${server.key}`, { headers: { origin: 'http://127.0.0.1:9999' } });
+    expect((await new Promise<Error>((ok) => ws.on('error', ok))).message).toContain('403');
+    const okWs = new WebSocket(`ws://127.0.0.1:${port()}/ws?key=${server.key}`, { headers: { origin: `http://localhost:${port()}` } });
+    await new Promise((ok) => okWs.once('open', ok));
+    okWs.close();
+  });
+
+  it('POST requires application/json and a matching Origin / Sec-Fetch-Site', async () => {
+    const raw = (headers: Record<string, string>) =>
+      fetch(q('/api/baseline/reset'), { method: 'POST', headers, body: '{}' });
+    expect((await raw({ 'content-type': 'text/plain' })).status).toBe(415);
+    expect((await raw({})).status).toBe(415);
+    expect((await raw({ 'content-type': 'application/json', origin: 'http://127.0.0.1:9999' })).status).toBe(403);
+    expect((await raw({ 'content-type': 'application/json', 'sec-fetch-site': 'same-site' })).status).toBe(403);
+    expect((await raw({ 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' })).status).toBe(403);
+    expect((await raw({ 'content-type': 'application/json; charset=utf-8', origin: `http://127.0.0.1:${port()}`, 'sec-fetch-site': 'same-origin' })).status).toBe(204);
+  });
+
+  it('sends hardening headers', async () => {
+    const res = await fetch(q('/api/snapshot'));
+    expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(res.headers.get('x-frame-options')).toBe('DENY');
+    expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect((await fetch(`${base()}/api/snapshot`)).headers.get('x-frame-options')).toBe('DENY');
+  });
+
+  it('POST /api/layers stores a posix relative path and rejects glob characters', async () => {
+    expect((await post('/api/layers', { folder: 'Sources/**', layerId: 'domain' })).status).toBe(400);
+    expect((await post('/api/layers', { folder: 'Sources/{a,b}', layerId: 'domain' })).status).toBe(400);
+    expect((await post('/api/layers', { folder: '!x', layerId: 'domain' })).status).toBe(400);
+    const spy = vi.spyOn(session, 'assignLayer').mockResolvedValue(undefined);
+    expect((await post('/api/layers', { folder: 'Sources/./Basic//Domain/', layerId: 'domain' })).status).toBe(204);
+    expect(spy).toHaveBeenCalledWith('Sources/Basic/Domain', 'domain');
   });
 
   it('close() shuts down sockets and the listener', async () => {
@@ -186,8 +256,6 @@ describe('server', () => {
     await server.close();
     await closed;
     await expect(fetch(q('/api/snapshot'))).rejects.toThrow();
-    const addr = { port } as Partial<AddressInfo>;
-    expect(addr.port).toBeDefined();
   });
 });
 

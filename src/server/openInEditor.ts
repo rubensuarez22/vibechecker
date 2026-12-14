@@ -8,7 +8,7 @@ export type Executor = (cmd: string, args: string[]) => Promise<void>;
 
 export const defaultExecutor: Executor = (cmd, args) =>
   new Promise((ok, bad) => {
-    execFile(cmd, args, (err) => (err ? bad(err) : ok()));
+    execFile(cmd, args, { timeout: 10_000 }, (err) => (err ? bad(err) : ok()));
   });
 
 /**

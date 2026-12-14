@@ -42,9 +42,12 @@ async function main(): Promise<void> {
 
   let stopping = false;
   const stop = (): void => {
-    if (stopping) return;
+    if (stopping) process.exit(130); // segundo Ctrl-C: salida forzada
     stopping = true;
-    void server.close().then(() => session.close()).then(() => process.exit(0));
+    void server.close()
+      .then(() => session.close())
+      .catch((e: unknown) => console.error(`vibechecker: error al cerrar: ${e instanceof Error ? e.message : String(e)}`))
+      .finally(() => process.exit(0));
   };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);

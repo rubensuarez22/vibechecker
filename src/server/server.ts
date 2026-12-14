@@ -4,14 +4,15 @@ import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
-import { extname, isAbsolute, resolve, sep } from 'node:path';
+import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { z } from 'zod';
 import type { ProjectSession } from '../core/session.js';
 import { defaultExecutor, openInEditor, type Executor } from './openInEditor.js';
 
 const MAX_BODY = 64 * 1024;
-const COOKIE = 'vc_key';
+const COOKIE_PREFIX = 'vc_key_'; // las cookies ignoran el puerto: un nombre por instancia
+const GLOB_CHARS = /[*?[\]{}!]/;
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -42,10 +43,10 @@ function keyMatches(given: string | undefined | null, key: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-function cookieKey(req: IncomingMessage): string | undefined {
+function cookieKey(req: IncomingMessage, name: string): string | undefined {
   for (const part of (req.headers.cookie ?? '').split(';')) {
     const i = part.indexOf('=');
-    if (i > 0 && part.slice(0, i).trim() === COOKIE) return part.slice(i + 1).trim();
+    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
   }
   return undefined;
 }
@@ -88,6 +89,8 @@ export async function startServer(
   const webDir = resolve(opts.webDir);
   const exec = opts.exec ?? defaultExecutor;
   let port = 0;
+  const cookieName = (): string => `${COOKIE_PREFIX}${port}`;
+  const origins = (): string[] => [`http://127.0.0.1:${port}`, `http://localhost:${port}`];
 
   const hostOk = (req: IncomingMessage): boolean => {
     const h = req.headers.host;
@@ -117,15 +120,19 @@ export async function startServer(
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
     const urlKey = url.searchParams.get('key');
     const viaUrl = keyMatches(urlKey, key);
-    if (!viaUrl && !keyMatches(cookieKey(req), key)) return send(res, 403, { error: 'Falta la llave' });
+    if (!viaUrl && !keyMatches(cookieKey(req, cookieName()), key)) return send(res, 403, { error: 'Falta la llave' });
     const headers: Record<string, string> = viaUrl
-      ? { 'set-cookie': `${COOKIE}=${key}; HttpOnly; SameSite=Strict; Path=/` }
+      ? { 'set-cookie': `${cookieName()}=${key}; HttpOnly; SameSite=Strict; Path=/` }
       : {};
     const path = url.pathname;
     const method = req.method ?? 'GET';
 
     if (method === 'GET') {
       if (path === '/api/snapshot') return send(res, 200, session.snapshot(), headers);
+      if (viaUrl && (path === '/' || path === '/index.html')) {
+        // saca la llave de la barra de direcciones; la cookie ya la lleva
+        return send(res, 303, undefined, { ...headers, location: '/' });
+      }
       if (path === '/' || path === '/index.html') {
         for (const [k, v] of Object.entries(headers)) res.setHeader(k, v);
         return serveStatic(res, '/index.html');
@@ -138,6 +145,13 @@ export async function startServer(
     }
 
     if (method === 'POST') {
+      // Anti-CSRF: solo JSON (no es una petición "simple"), mismo origen.
+      const ct = (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
+      if (ct !== 'application/json') return send(res, 415, { error: 'Se requiere application/json' }, headers);
+      const origin = req.headers.origin;
+      if (origin !== undefined && !origins().includes(origin)) return send(res, 403, { error: 'Origen no permitido' }, headers);
+      const site = req.headers['sec-fetch-site'];
+      if (site !== undefined && site !== 'same-origin' && site !== 'none') return send(res, 403, { error: 'Origen no permitido' }, headers);
       if (path === '/api/baseline/reset') {
         await session.resetBaseline();
         return send(res, 204, undefined, headers);
@@ -158,12 +172,12 @@ export async function startServer(
         const snap = session.snapshot();
         const root = resolve(snap.root);
         const target = resolve(root, folder);
-        if (folder === '' || isAbsolute(folder) || target === root || !target.startsWith(root + sep)) {
+        if (folder === '' || isAbsolute(folder) || GLOB_CHARS.test(folder) || target === root || !target.startsWith(root + sep)) {
           return send(res, 400, { error: 'La carpeta debe estar dentro del proyecto' }, headers);
         }
         if (!snap.config.layers.some((l) => l.id === layerId)) return send(res, 400, { error: 'Capa desconocida' }, headers);
         try {
-          await session.assignLayer(folder, layerId);
+          await session.assignLayer(relative(root, target).split(sep).join('/'), layerId);
         } catch (e) {
           return send(res, 409, { error: e instanceof Error ? e.message : String(e) }, headers);
         }
@@ -174,6 +188,10 @@ export async function startServer(
   }
 
   const http = createServer((req, res) => {
+    res.setHeader('referrer-policy', 'no-referrer');
+    res.setHeader('x-content-type-options', 'nosniff');
+    res.setHeader('x-frame-options', 'DENY');
+    res.setHeader('content-security-policy', "frame-ancestors 'none'");
     if (!hostOk(req)) return send(res, 403, { error: 'Host no permitido' });
     route(req, res).catch((e: unknown) => {
       if (res.headersSent) return void res.destroy();
@@ -182,17 +200,22 @@ export async function startServer(
     });
   });
 
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
   const sockets = new Set<WebSocket>();
-  http.on('upgrade', (req: IncomingMessage, socket: Duplex) => {
-    const path = new URL(req.url ?? '/', 'http://x').pathname;
-    const k = new URL(req.url ?? '/', 'http://x').searchParams.get('key');
-    const ok = hostOk(req) && path === '/ws' && (keyMatches(k, key) || keyMatches(cookieKey(req), key));
+  http.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    // Tras 'upgrade' Node ya no maneja errores del socket: sin esto un cliente que se va mata el proceso.
+    socket.on('error', () => socket.destroy());
+    const u = new URL(req.url ?? '/', 'http://x');
+    const origin = req.headers.origin;
+    const ok = hostOk(req) && u.pathname === '/ws'
+      && (origin === undefined || origins().includes(origin))
+      && (keyMatches(u.searchParams.get('key'), key) || keyMatches(cookieKey(req, cookieName()), key));
     if (!ok) {
-      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      socket.destroy();
       return;
     }
-    wss.handleUpgrade(req, socket, Buffer.alloc(0), (ws) => {
+    wss.handleUpgrade(req, socket, head, (ws) => {
       sockets.add(ws);
       ws.on('close', () => sockets.delete(ws));
       ws.on('error', () => sockets.delete(ws));
@@ -212,6 +235,7 @@ export async function startServer(
     http.listen(opts.port ?? 0, '127.0.0.1', () => ok());
   });
   port = (http.address() as AddressInfo).port;
+  http.on('error', (e) => console.error(`vibechecker: error del servidor: ${e.message}`));
 
   let closing: Promise<void> | undefined;
   return {

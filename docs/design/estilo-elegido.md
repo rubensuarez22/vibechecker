@@ -9,6 +9,8 @@ Las páginas B y C se conservan solo como referencia.
 
 Este documento es la especificación visual de las Tareas 12 (lienzo de Estructura) y 13 (barra superior e inspector) del plan `docs/superpowers/plans/2026-12-11-vibechecker-etapa-1.md`. Si Figma y este documento no coinciden, **manda este documento**.
 
+**Ronda de UX 1 (2026-12-14).** La §12 añade el panel de Observaciones y el enfoque al seleccionar. Donde choca con las §5, §6, §8 o §9, **manda la §12**. Se implementa con `docs/superpowers/plans/2026-12-14-vibechecker-ux-observaciones.md`, después de la etapa 1.
+
 ## 1. Concepto
 
 Un plano de ingeniería: tinta sobre papel de dibujo en claro y cianotipo en oscuro. La certeza de cada flecha se lee con las convenciones de un plano: lo construido va en línea continua y lo proyectado en discontinua. El inspector funciona como el cajetín del plano.
@@ -242,3 +244,140 @@ Se conserva lo que funciona:
 - la paleta de cianotipo en oscuro, que se distingue del negro genérico de las herramientas de desarrollo.
 
 `apple-design` se aplicó solo en sus fundamentos (accesibilidad, color, tipografía, movimiento, foco y redacción). Sus convenciones de plataforma (barra de menús, ventanas, Liquid Glass) no aplican a una web local en el navegador.
+
+## 12. Ronda de UX 1: Observaciones + Corte (2026-12-14)
+
+Rubén probó el mapa en su app. Encontró una violación real Domain → Data, pero no la entendió desde el mapa. La auditoría está en `docs/design/ronda-ux-1-auditoria.md`.
+
+**Elegido por Rubén:** la opción 3, «Observaciones», como entrada, con el comportamiento de la opción 1, «Corte», en el mapa completo. En Figma, página «Ronda UX 1 — Violaciones y ruido»:
+- `19:306`: Observaciones, con una observación elegida;
+- `19:3`: Corte, el mapa completo con un tipo seleccionado.
+
+La opción 2, «Trazado» (`19:150`), queda solo como referencia.
+
+**Idea:** lo primero que se ve es qué hay que revisar, dicho con una frase. El mapa sirve para ubicar esa frase, no para descifrarla.
+
+### 12.1 Distribución
+
+Tres columnas a 1440 px:
+
+| Columna | Ancho | Contenido |
+|---|---|---|
+| Panel de Observaciones | 320 px, borde derecho de 1 px en `border` | lista de lo que hay que revisar |
+| Lienzo | el resto | vista aislada o mapa completo |
+| Inspector | 336 px | igual que en la §9, con el contenido de la §12.4 cuando se elige una observación |
+
+Por debajo de 1200 px de ancho, el panel se pliega a una barra de 44 px con `✕ 3` y se abre como superposición.
+
+### 12.2 Panel de Observaciones
+
+- **Cabecera:** `Para revisar (N)` en 15 SemiBold y, debajo, `<Nivel> · ordenadas por gravedad` en 11 `muted`.
+- **Orden:**
+  1. violaciones de capa;
+  2. violaciones de llamadas sin resolver;
+  3. ciclos.
+
+  Dentro de cada tipo, primero las que tienen más referencias y después por nombre de archivo.
+- **Alcance:** todo el proyecto que pasa los filtros de origen, no solo el nivel abierto. La cabecera dice qué nivel está abierto.
+- **Cada observación** es un elemento de una lista (`role="listbox"`, elementos `role="option"`), con relleno 10/16:
+  - **Línea 1** (13): glifo + `Origen` + verbo + `Destino`. Los nombres van en Plex Mono Medium.
+    - El verbo sale de `VERB` (`usa`, `llama a`, `crea`, `implementa`, `hereda de`).
+    - Si el origen es una propiedad o una función, se escribe `Tipo.miembro`, por ejemplo `CheckoutViewModel.backdoor`.
+    - Glifos: ✕ en `red` para violaciones y ↻ en `text` para ciclos.
+  - **Línea 2** (11):
+    - violación: `Rompe capas: <Capa origen> usa <Capa destino> · ` en `red`, y `Archivo.swift:línea` en Plex Mono `accent` (botón que abre el editor);
+    - violación con varias referencias: `· N referencias`, en lugar del archivo;
+    - ciclo: `Ciclo · Archivo.swift:línea` de la primera arista.
+  - **Línea 3** (11): una muestra de línea de 20 px con el estilo de la flecha, y la palabra de certeza (`confirmada`, `probable` o `ambigua`) en `muted`.
+- **Observación elegida:** relleno `surface-2` y borde izquierdo de 3 px en `accent`.
+- **Teclado:** ↑ y ↓ mueven, Intro elige y Esc vuelve al mapa completo.
+- **Sección `Cambios en la sesión (N)`** debajo de la lista, con encabezado 13 SemiBold:
+  - una fila por nodo agregado, modificado o eliminado, con el glifo y el color de la §6, por ejemplo `+ ExpressBanner agregado` y debajo `Presentation · hace 2 min`;
+  - el botón secundario `Reiniciar línea base` se mueve aquí, al encabezado de la sección (sale de la barra).
+- **Pie** (11 `muted`), solo si falta la capa exacta: `◌ VibeChecker detectó las N. Sus flechas son probables porque falta el índice de Xcode, que solo confirma a qué tipo apunta cada nombre.`
+- **Sin observaciones:** `Nada que revisar` en 13 y, debajo en 11 `muted`, `Ninguna dependencia rompe capas y no hay ciclos.`
+
+### 12.3 Vista aislada (al elegir una observación)
+
+- **Rotulación** arriba a la izquierda: `VISTA AISLADA · OBSERVACIÓN 1 DE 3`.
+- **Botón secundario** `Ver mapa completo` arriba a la derecha. Hace lo mismo que Esc.
+- **Contenido:**
+  - Las franjas de las dos capas implicadas, una junto a otra: la de origen a la izquierda.
+  - El nodo de origen, seleccionado, y el de destino, con borde `red` de 1,5 px. Los dos alineados en la misma fila, y debajo de cada uno `origen` o `destino` en 11 `muted`.
+  - Contexto: hasta 2 vecinos directos por lado (los que más aristas comparten), con opacidad 0,35 y sus flechas también a 0,35.
+- **La flecha de la observación** usa el estilo de su confianza (§5) en rojo. Su etiqueta va **anclada al origen**, a 12 px del borde del nodo:
+  - con una referencia: `usa · línea 29`;
+  - con varias: `usa · N refs`.
+
+  La etiqueta tiene fondo `red-bg`, borde `red` y 11 Medium.
+- **Caja «Regla»** al pie del lienzo: borde de tinta de 1 px, rotulación `REGLA` y, en 13:
+  - con capas adivinadas: `Domain no puede depender de Data. Capas adivinadas por carpeta: Sources/Domain y Sources/Data.`;
+  - con capas declaradas: `… Capas definidas en .vibechecker.json.`
+- **Ciclo:** los nodos del ciclo en una fila, con sus flechas ↻ y la etiqueta `↻ ciclo` en cada una. La caja dice `Estos tipos se usan entre sí; ninguno se puede probar ni cambiar por separado.`
+- **Al entrar**, la vista se reencuadra en el contenido con 48 px de margen: 250 ms con animación, o al instante si hay `prefers-reduced-motion`.
+
+### 12.4 Inspector de una observación
+
+- **Cajetín:**
+  - rotulación `OBSERVACIÓN 1 · ROMPE CAPAS` (o `· CICLO`);
+  - título `Domain usa Data` (o `Cache ↻ Store`);
+  - subtítulo en 13 `muted`: `Regla de capas de VibeChecker · flecha probable`.
+- **Qué:** la frase completa en 13, con los nombres en Plex Mono: `PlaceOrderUseCase usa OrderRepositorying, que está declarado en Data.`
+- **Dónde:**
+  - el nombre del archivo en Plex Mono 11 `muted`;
+  - un extracto de 3 líneas (`línea − 1` a `línea + 1`) en Plex Mono 11, con relleno `surface-2`, borde `border` al 60 % y el número de línea en `muted`;
+  - la línea culpable con fondo `red-bg` y texto `red`.
+
+  Con varias referencias: un extracto por referencia, hasta 3, y después `y N más` con un enlace a cada `Archivo.swift:línea`.
+- **Certeza:** muestra de línea de 28 px + la palabra en 13 Medium + explicación en 11 `muted`:
+  - `confirmada`: `Confirmada con el índice de Xcode.`
+  - `probable`: `Se resolvió por nombre: coincide con un solo tipo del proyecto. El índice que Xcode genera al compilar confirmaría la referencia. La regla de capas siempre la revisa VibeChecker.`
+  - `ambigua`: `El nombre coincide con N tipos: A, B y C. El índice de Xcode diría cuál es.`
+
+  **Nunca se dice que Xcode revisa las capas.** Xcode solo aporta el índice, que confirma a qué tipo apunta un nombre.
+- **Al pie:** botón principal `Abrir en Xcode (línea 29)` y botón secundario `Siguiente observación`.
+
+### 12.5 Mapa completo: enfoque al seleccionar («Corte»)
+
+- **Al seleccionar un tipo, un grupo o una flecha,** todo lo que no está a un salto de la selección baja a opacidad **0,28**: nodos, flechas y etiquetas. Lo relacionado se queda a tinta completa.
+- **Chip** abajo a la izquierda del lienzo: `Enfocado en <Nombre> · Esc muestra todo`, con fondo `surface`, borde `border` y 11 px.
+- **Nota de violación anclada al origen:** si la selección toca una flecha que rompe capas, su nota cuelga del nodo de origen.
+  - Caja de 300 px: relleno `surface`, borde `red` de 1 px, barra izquierda `red` de 3 px y relleno 10/12/10/14.
+  - Contenido:
+    1. `✕ Rompe capas: Domain usa Data`, en 13 SemiBold `red`;
+    2. la frase de la §12.4, en 13;
+    3. `Archivo.swift:29` en Plex Mono `accent` + `· probable` en `muted`;
+    4. la explicación de certeza corta, en 11 `muted`: `Regla de VibeChecker. La flecha es probable porque el nombre solo coincide con este tipo; con el índice de Xcode quedaría confirmada.`
+  - Guía de 1 px en `red` desde la caja hasta un punto de 7 px sobre la flecha, a 16 px del origen.
+  - Una sola nota a la vez. Si la selección tiene más violaciones, la caja termina con `+N más en el inspector`.
+  - Si la nota taparía otro nodo, se coloca en el lado libre más cercano: abajo, arriba, izquierda o derecha.
+- **Sin selección,** no hay atenuación ni notas. Las flechas que rompen capas llevan la etiqueta corta anclada al origen (§12.6).
+
+### 12.6 Cambios comunes (sustituyen partes de las §5, §8 y §9)
+
+- **Etiqueta de violación en el lienzo:** `✕ usa · línea 29`, o `✕ 3 refs` en una flecha agregada. Va anclada al origen (`source-label` con `source-text-offset: 24` en Cytoscape), **no** a mitad de la flecha.
+  - Se elimina el texto `✕ Presentation → Data (rompe capas)`: las capas ya las dicen las franjas y la explicación está en la nota.
+- **`×N` pasa a `N refs`** en el lienzo y a `N referencias` en el inspector. Una flecha ambigua agregada dice `? · 3 refs`.
+- **«Adivinada» una sola vez por pantalla:**
+  - aparece en la rotulación del lienzo, arriba a la izquierda: `MIAPP › CHECKOUT · CAPAS ADIVINADAS POR CARPETA`, solo si alguna capa visible es adivinada;
+  - las franjas dicen solo el nombre de la capa;
+  - el cajetín dice `STRUCT · DOMAIN`, sin `(ADIVINADA)`;
+  - el selector `Esta carpeta es la capa…` conserva su pista, porque ahí se corrige.
+- **Al abrir o cerrar un grupo,** la vista se reencuadra en él con 48 px de margen. Así el contenido nunca queda fuera de pantalla ni bajo el inspector.
+- **Barra superior en una sola fila de 52 px.** Desaparece la fila 2 de la §8. De izquierda a derecha:
+  1. marca;
+  2. `Estructura | Flujo`;
+  3. ruta;
+  4. espacio flexible;
+  5. buscador de 220 px;
+  6. **certeza**: una cápsula con fondo `surface-2` y borde `border` al 70 %, con `0 % confirmado · ◌ sin índice de Xcode`, o `94 % confirmado · ⧖ 2 archivos esperando índice`; con todo confirmado, solo `100 % confirmado`;
+  7. botón secundario `Filtros`, que abre un panel con las casillas `pruebas`, `debug` y `otros targets` (con filtros activos dice `Filtros · 2`);
+  8. `● En vivo`.
+
+  El banner de cambio de rama se queda igual (§8).
+- **Salud** en el inspector: las métricas sin datos se agrupan en una sola línea, `◌ Cobertura, CRAP y mutación · sin datos`. Las medidas siguen una por línea.
+- **Accesibilidad:**
+  - el panel es un `listbox` con nombre `Observaciones para revisar`;
+  - la nota anclada se lee en la región `aria-live` del lienzo cuando aparece;
+  - el enfoque y la vista aislada no cambian ningún color de la §2, solo la opacidad; el texto atenuado no necesita contraste AA porque está fuera del contenido activo y su información sigue en la lista;
+  - el orden de tabulación es barra → panel → lienzo → inspector.

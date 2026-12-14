@@ -1,6 +1,6 @@
 import type { FileFacts, RawDecl, RawRef, ResolveContext } from '../analyzer.js';
 import type {
-  EdgeKind, GraphEdge, GraphNode, NodeId, Origin, SourceRange, SymbolKind,
+  EdgeKind, GraphEdge, GraphNode, NodeId, Origin, SourceRange, SymbolKind, UnresolvedCall,
 } from '../../model/graph.js';
 import { edgeId, groupId, nodeId } from '../../model/ids.js';
 import { TRAILING_LABEL } from './references.js';
@@ -28,6 +28,9 @@ function push<K, V>(m: Map<K, V[]>, k: K, v: V): void {
 
 const ORIGIN_TIE_ORDER: Origin[] = ['test', 'debug', 'other-target'];
 
+/** Tope de candidatas por defecto (decisión D1); `ResolveContext.maxAmbiguousCandidates` lo cambia. */
+export const DEFAULT_MAX_AMBIGUOUS_CANDIDATES = 5;
+
 /**
  * Hechos de todos los archivos -> nodos (grupos, tipos, funciones, propiedades) y aristas
  * con confianza. Solo se enlazan símbolos del proyecto; lo externo se ignora.
@@ -35,7 +38,8 @@ const ORIGIN_TIE_ORDER: Origin[] = ['test', 'debug', 'other-target'];
 export function resolve(
   all: ReadonlyMap<string, FileFacts>,
   ctx: ResolveContext,
-): { nodes: GraphNode[]; edges: GraphEdge[] } {
+): { nodes: GraphNode[]; edges: GraphEdge[]; unresolved: UnresolvedCall[] } {
+  const maxCands = ctx.maxAmbiguousCandidates ?? DEFAULT_MAX_AMBIGUOUS_CANDIDATES;
   const files = [...all.keys()].sort();
   const nodes = new Map<NodeId, GraphNode>();
 
@@ -180,13 +184,49 @@ export function resolve(
 
   // ---- aristas
   const edges = new Map<string, GraphEdge>();
+  /** Nombre y etiquetas de la referencia que creó cada arista (para anotarla si se topa al unirse). */
+  const edgeRef = new Map<string, { name: string; labels: readonly string[] | undefined }>();
+  // Llamadas sin resolver (más candidatas que el tope), sin duplicados por (from, kind, nombre, etiquetas, línea).
+  const unresolved = new Map<string, UnresolvedCall>();
+  // Aristas que se toparon al unir candidatas por choque de id: las siguientes uniones suman aquí.
+  const capped = new Map<string, { entry: UnresolvedCall; cands: Set<NodeId> }>();
+  const note = (
+    from: NodeId, kind: EdgeKind, name: string, labels: readonly string[] | undefined,
+    count: number, file: string, line: number,
+  ): UnresolvedCall => {
+    const key = `${from}\0${kind}\0${name}\0${labels?.join('\0') ?? ''}\0${file}\0${line}`;
+    const prev = unresolved.get(key);
+    if (prev) {
+      prev.candidateCount = Math.max(prev.candidateCount, count);
+      return prev;
+    }
+    const u: UnresolvedCall = {
+      from, kind, name, ...(labels && labels.length > 0 ? { labels: [...labels] } : {}),
+      candidateCount: count, evidence: { file, line },
+    };
+    unresolved.set(key, u);
+    return u;
+  };
   /** `sorted`: `targets` ya viene ordenada y sin duplicados (p. ej. una lista compartida de la caché). */
-  const add = (from: NodeId, targets: readonly NodeId[], kind: EdgeKind, file: string, line: number, sorted = false): void => {
+  const add = (
+    from: NodeId, targets: readonly NodeId[], kind: EdgeKind, file: string, line: number,
+    name: string, labels: readonly string[] | undefined, sorted = false,
+  ): void => {
+    if (targets.length === 0) return;
+    if (sorted && targets.length > maxCands) { note(from, kind, name, labels, targets.length, file, line); return; }
     const uniq = (sorted ? targets : [...new Set(targets)].sort()) as NodeId[];
     if (uniq.length === 0) return;
+    // más candidatas que el tope: sin arista, la llamada queda sin resolver en el nodo que llama
+    if (uniq.length > maxCands) { note(from, kind, name, labels, uniq.length, file, line); return; }
     const to = uniq[0]!;
     const id = edgeId(from, to, kind);
     const ambiguous = uniq.length > 1;
+    const top = capped.get(id);
+    if (top) {
+      for (const c of uniq) top.cands.add(c);
+      top.entry.candidateCount = Math.max(top.entry.candidateCount, top.cands.size);
+      return;
+    }
     const prev = edges.get(id);
     if (prev) {
       // mismo id: si alguna es ambigua, se unen los candidatos; la primera evidencia se queda
@@ -194,9 +234,18 @@ export function resolve(
       // atajos sin cambio: la misma lista, o una probable cuyo destino ya es el primer candidato
       if (prev.candidates === uniq || (prev.candidates && !ambiguous)) return;
       const merged = [...new Set([...(prev.candidates ?? [prev.to]), ...uniq])].sort();
+      if (merged.length > maxCands) {
+        // la unión pasó del tope: deja de ser arista y se anota con la primera evidencia
+        edges.delete(id);
+        const ref = edgeRef.get(id)!;
+        const entry = note(from, kind, ref.name, ref.labels, merged.length, prev.evidence.file, prev.evidence.line);
+        capped.set(id, { entry, cands: new Set(merged) });
+        return;
+      }
       if (merged.length > 1) { prev.confidence = 'ambiguous'; prev.candidates = merged; }
       return;
     }
+    edgeRef.set(id, { name, labels });
     edges.set(id, {
       id, from, to, kind,
       confidence: ambiguous ? 'ambiguous' : 'probable',
@@ -262,7 +311,7 @@ export function resolve(
     if (r.kind === 'type' || r.kind === 'construct') {
       const ids = typesNamed(r.name).map((t) => t.id);
       if (ids.some((t) => selfOrAncestor(t, from))) return;
-      add(from, ids, r.kind === 'type' ? 'uses' : 'creates', file, r.line);
+      add(from, ids, r.kind === 'type' ? 'uses' : 'creates', file, r.line, r.name, undefined);
       return;
     }
     const labels = r.labels ?? [];
@@ -270,7 +319,7 @@ export function resolve(
     if (r.kind === 'member-call') {
       if (r.receiver === undefined) {
         const c = unknownCands(r.name, labels);
-        add(from, c.set.has(from) ? c.list.filter((x) => x !== from) : c.list, 'calls', file, r.line, true);
+        add(from, c.set.has(from) ? c.list.filter((x) => x !== from) : c.list, 'calls', file, r.line, r.name, labels, true);
         return;
       } else {
         cands = typesNamed(r.receiver).flatMap((t) => memberOf(t.id, r.name, labels));
@@ -286,7 +335,7 @@ export function resolve(
         cands = free.length === 1 ? free : [];
       }
     }
-    add(from, cands.filter((c) => c !== from), 'calls', file, r.line);
+    add(from, cands.filter((c) => c !== from), 'calls', file, r.line, r.name, labels);
   };
 
   for (const [f, fi] of info) {
@@ -299,7 +348,7 @@ export function resolve(
         const ids = typesNamed(name).map((t) => t.id).filter((t) => t !== from).sort();
         if (ids.length === 0) continue;
         const kind: EdgeKind = nodes.get(ids[0]!)!.symbolKind === 'protocol' ? 'implements' : 'inherits';
-        add(from, ids, kind, f, d.nameLine);
+        add(from, ids, kind, f, d.nameLine, name, undefined);
       }
     }
     for (const r of fi.facts.refs) {
@@ -351,5 +400,5 @@ export function resolve(
   };
   const ordered = [...nodes.values()].map((n, i) => ({ n, i, d: depthOf(n.id) }));
   ordered.sort((a, b) => a.d - b.d || a.i - b.i);
-  return { nodes: ordered.map((x) => x.n), edges: [...edges.values()] };
+  return { nodes: ordered.map((x) => x.n), edges: [...edges.values()], unresolved: [...unresolved.values()] };
 }

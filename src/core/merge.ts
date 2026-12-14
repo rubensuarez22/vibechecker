@@ -43,6 +43,8 @@ export async function applyExact(
  * - Aristas cuya evidencia está en un archivo no fresco: se conservan con `awaitingConfirmation`,
  *   y los hechos del índice de ese archivo se ignoran.
  * - Los símbolos de archivos no frescos solo se asocian por nombre calificado, nunca por línea.
+ * - Llamadas sin resolver (tope de candidatas): en un archivo fresco se descartan (el índice dice
+ *   la verdad); en uno no fresco se conservan con `awaitingConfirmation`.
  */
 export async function mergeExact(
   fast: Graph,
@@ -69,6 +71,7 @@ export async function mergeExact(
   }
   // Un archivo con solo `extension Foo: P {}` no tiene nodos, pero sí la evidencia de una arista.
   for (const e of fast.edges.values()) files.add(e.evidence.file);
+  for (const u of fast.unresolved) files.add(u.evidence.file);
 
   const syms = new Map<string, Sym>();
   for (const s of exact.symbols) {
@@ -296,9 +299,12 @@ export async function mergeExact(
     edges.set(id, { ...e, awaitingConfirmation: true });
   }
   for (const [id, e] of exactEdges) edges.set(id, e);
+  const unresolved = fast.unresolved
+    .filter((u) => !fresh.has(u.evidence.file))
+    .map((u) => ({ ...u, awaitingConfirmation: true }));
 
   return {
-    graph: { nodes: new Map(fast.nodes), edges },
+    graph: { nodes: new Map(fast.nodes), edges, unresolved },
     status: { available: true, indexedFiles: fresh.size, staleFiles: files.size - fresh.size },
   };
 }

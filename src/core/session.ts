@@ -399,7 +399,11 @@ export class ProjectSession {
     for (const [f, e] of this.files) facts.set(f, e.facts);
     const ctx = buildResolveContext(this.targets, this.config, facts);
     const r = this.fast.resolve(facts, ctx);
-    const fastGraph: Graph = { nodes: new Map(r.nodes.map((n) => [n.id, n])), edges: new Map(r.edges.map((e) => [e.id, e])) };
+    const fastGraph: Graph = {
+      nodes: new Map(r.nodes.map((n) => [n.id, n])),
+      edges: new Map(r.edges.map((e) => [e.id, e])),
+      unresolved: r.unresolved,
+    };
 
     let graph = fastGraph;
     let exact: ExactStatus;
@@ -420,7 +424,11 @@ export class ProjectSession {
         exact = { available: false, reason, indexedFiles: 0, staleFiles: 0 };
       }
     }
-    graph = { nodes: graph.nodes, edges: livingEdges(graph) };
+    graph = {
+      nodes: graph.nodes,
+      edges: livingEdges(graph),
+      unresolved: graph.unresolved.filter((u) => graph.nodes.has(u.from)),
+    };
 
     const hashes = new Map<NodeId, string>();
     for (const n of graph.nodes.values()) {
@@ -481,6 +489,7 @@ export class ProjectSession {
       root: this.root,
       nodes: [...graph.nodes.values()],
       edges: [...graph.edges.values()],
+      unresolved: graph.unresolved,
       metrics: this.state.metrics,
       violations: this.state.violations,
       cycles: this.state.cycles,

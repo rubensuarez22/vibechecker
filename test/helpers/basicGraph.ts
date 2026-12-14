@@ -36,10 +36,11 @@ export function basicGraph(): Promise<BasicGraph> {
     const files = swiftFiles(BASIC_ROOT).filter((f) => targets.originOf(f) !== 'excluded').sort();
     const facts = new Map(files.map((f) => [f, fast.analyzeFile(f, readFileSync(join(BASIC_ROOT, f), 'utf8'))]));
     const ctx = buildResolveContext(targets, defaultConfig(), facts);
-    const { nodes, edges } = fast.resolve(facts, ctx);
+    const { nodes, edges, unresolved } = fast.resolve(facts, ctx);
     const graph: Graph = {
       nodes: new Map(nodes.map((n) => [n.id, n])),
       edges: new Map(edges.map((e) => [e.id, e])),
+      unresolved,
     };
     return { facts, graph, ctx };
   })();

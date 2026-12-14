@@ -27,5 +27,6 @@ export function buildResolveContext(
       // No debería llegar aquí (se excluye antes de analizar); si llega, no es producción.
       return o === 'excluded' ? 'other-target' : o;
     },
+    maxAmbiguousCandidates: config.maxAmbiguousCandidates,
   };
 }

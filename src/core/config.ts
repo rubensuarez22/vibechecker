@@ -18,6 +18,8 @@ const configSchema = z.object({
   grouping: z.object({ mode: z.enum(['auto', 'feature', 'layer', 'folders']) }),
   thresholds: z.object({ complexity: pair, functionLines: pair, typeLines: pair, crap: pair }),
   editor: z.enum(['xed', 'code', 'cursor']).optional(),
+  /** Con más candidatas que esto, una llamada ambigua no se dibuja: queda "sin resolver". */
+  maxAmbiguousCandidates: z.number().int().min(1).default(5),
 });
 
 export type LayerDef = z.infer<typeof layerSchema>;
@@ -33,6 +35,7 @@ export function defaultConfig(): VibeConfig {
     allow: { presentation: ['domain'], data: ['domain'], domain: [], app: ['*'] },
     grouping: { mode: 'auto' },
     thresholds: { complexity: [10, 20], functionLines: [40, 80], typeLines: [300, 600], crap: [15, 30] },
+    maxAmbiguousCandidates: 5,
   };
 }
 

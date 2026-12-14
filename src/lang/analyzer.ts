@@ -1,4 +1,6 @@
-import type { GraphEdge, GraphNode, NodeKind, Origin, SourceRange, SymbolKind } from '../model/graph.js';
+import type {
+  GraphEdge, GraphNode, NodeKind, Origin, SourceRange, SymbolKind, UnresolvedCall,
+} from '../model/graph.js';
 
 export interface RawDecl {
   qualified: string;
@@ -40,6 +42,8 @@ export interface ResolveContext {
   sourceRootOf(relFile: string): string;
   place(relFile: string): Placement;
   originOf(relFile: string): Origin;
+  /** Tope de candidatas de una arista ambigua (por defecto 5); con más, la llamada queda sin resolver. */
+  maxAmbiguousCandidates?: number;
 }
 
 export interface FastAnalyzer {
@@ -49,7 +53,7 @@ export interface FastAnalyzer {
   resolve(
     all: ReadonlyMap<string, FileFacts>,
     ctx: ResolveContext,
-  ): { nodes: GraphNode[]; edges: GraphEdge[] };
+  ): { nodes: GraphNode[]; edges: GraphEdge[]; unresolved: UnresolvedCall[] };
 }
 
 export interface ExactStatus { available: boolean; reason?: string; indexedFiles: number; staleFiles: number }

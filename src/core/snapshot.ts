@@ -1,7 +1,7 @@
 // Foto del proyecto que consume la web y las diferencias (patches) entre dos fotos.
 // Sin dependencias de Node: la web usa applyPatch en el navegador.
 import type { ExactStatus } from '../lang/analyzer.js';
-import type { GraphEdge, GraphNode, NodeId } from '../model/graph.js';
+import type { GraphEdge, GraphNode, NodeId, UnresolvedCall } from '../model/graph.js';
 import type { VibeConfig } from './config.js';
 import type { NodeMetrics } from './metrics.js';
 import type { Violation } from './rules.js';
@@ -12,6 +12,8 @@ export interface ProjectSnapshot {
   root: string;
   nodes: GraphNode[];
   edges: GraphEdge[];
+  /** Llamadas con más candidatas que el tope: sin arista, anotadas en su nodo `from`. */
+  unresolved: UnresolvedCall[];
   metrics: Record<NodeId, NodeMetrics>;
   violations: Violation[];
   cycles: NodeId[][];
@@ -35,6 +37,8 @@ export interface SnapshotPatch {
   removeEdges: string[];
   /** Métricas nuevas o cambiadas; las de `removeNodes` se borran. */
   metrics: Record<NodeId, NodeMetrics>;
+  /** Lista completa (como `violations`). */
+  unresolved: UnresolvedCall[];
   violations: Violation[];
   cycles: NodeId[][];
   sessionChanges: Record<NodeId, ChangeKind>;
@@ -83,9 +87,17 @@ export function same(a: unknown, b: unknown): boolean {
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 const byId = <T extends { id: string }>(xs: Iterable<T>): T[] => [...xs].sort((a, b) => cmp(a.id, b.id));
 
-/** Orden canónico: nodos, aristas y fantasmas por id. */
+const unresolvedKey = (u: UnresolvedCall): string =>
+  [u.from, u.evidence.file, String(u.evidence.line).padStart(9, '0'), u.name, u.kind, ...(u.labels ?? [])].join('\u0000');
+
+/** Llamadas sin resolver en orden canónico: from, archivo, línea, nombre, tipo, etiquetas. */
+export function sortUnresolved(us: Iterable<UnresolvedCall>): UnresolvedCall[] {
+  return [...us].map((u) => [unresolvedKey(u), u] as const).sort((a, b) => cmp(a[0], b[0])).map((x) => x[1]);
+}
+
+/** Orden canónico: nodos, aristas y fantasmas por id; llamadas sin resolver por `sortUnresolved`. */
 export function normalizeSnapshot(s: ProjectSnapshot): ProjectSnapshot {
-  return { ...s, nodes: byId(s.nodes), edges: byId(s.edges), ghosts: byId(s.ghosts) };
+  return { ...s, nodes: byId(s.nodes), edges: byId(s.edges), unresolved: sortUnresolved(s.unresolved), ghosts: byId(s.ghosts) };
 }
 
 function diffById<T extends { id: string }>(a: readonly T[], b: readonly T[]): { upsert: T[]; remove: string[] } {
@@ -115,6 +127,7 @@ export function diffSnapshots(a: ProjectSnapshot, b: ProjectSnapshot): SnapshotP
     upsertEdges: edges.upsert,
     removeEdges: edges.remove,
     metrics,
+    unresolved: b.unresolved,
     violations: b.violations,
     cycles: b.cycles,
     sessionChanges: b.sessionChanges,
@@ -141,6 +154,7 @@ export function applyPatch(a: ProjectSnapshot, p: SnapshotPatch): ProjectSnapsho
     root: a.root,
     nodes: byId(nodes.values()),
     edges: byId(edges.values()),
+    unresolved: p.unresolved,
     metrics,
     violations: p.violations,
     cycles: p.cycles,
@@ -160,6 +174,7 @@ export function isEmptyPatch(a: ProjectSnapshot, p: SnapshotPatch): boolean {
     && Object.keys(p.metrics).length === 0
     && p.config === undefined && p.skippedFiles === undefined
     && a.branch === p.branch
+    && same(a.unresolved, p.unresolved)
     && same(a.violations, p.violations)
     && same(a.cycles, p.cycles)
     && same(a.sessionChanges, p.sessionChanges)

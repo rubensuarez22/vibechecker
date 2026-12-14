@@ -174,6 +174,7 @@ describe('mergeExact (sintético)', () => {
   const graphOf = (nodes: GraphNode[], edges = fastEdges): Graph => ({
     nodes: new Map([group, ...nodes].map((x) => [x.id, x])),
     edges: new Map(edges.map((x) => [x.id, x])),
+    unresolved: [],
   });
 
   const sym = (usr: string, name: string, kind: string, file: string, line: number, extra: Partial<ExactSymbolEx> = {}): ExactSymbolEx =>
@@ -371,7 +372,7 @@ describe('capa exacta no disponible', () => {
 
   it('con hechos disponibles, applyExact es mergeExact', async () => {
     const node: GraphNode = { id: 'A.swift#T', kind: 'type', name: 'T', parent: null, symbolKind: 'struct', file: 'A.swift', range: { startLine: 1, endLine: 1 }, nameLine: 1, origin: 'production' };
-    const g: Graph = { nodes: new Map([[node.id, node]]), edges: new Map() };
+    const g: Graph = { nodes: new Map([[node.id, node]]), edges: new Map(), unresolved: [] };
     const facts: ExactFacts = { symbols: [], occurrences: [], unitDates: new Map([['A.swift', 10]]) };
     const r = await applyExact(g, facts, new Map([['A.swift', 5]]));
     expect(r.status).toEqual({ available: true, indexedFiles: 1, staleFiles: 0 });
@@ -390,7 +391,7 @@ describe('mergeExact (índice viejo o que no coincide)', () => {
   });
   const G: GraphNode = { id: 'group:x', kind: 'group', name: 'x', parent: null, origin: 'production' };
   const graphOf = (nodes: GraphNode[], edges: GraphEdge[] = []): Graph => ({
-    nodes: new Map([G, ...nodes].map((x) => [x.id, x])), edges: new Map(edges.map((x) => [x.id, x])),
+    nodes: new Map([G, ...nodes].map((x) => [x.id, x])), edges: new Map(edges.map((x) => [x.id, x])), unresolved: [],
   });
   const S = (usr: string, name: string, kind: string, file: string, line: number, extra: Partial<ExactSymbolEx> = {}): ExactSymbolEx =>
     ({ usr, name, kind, file, line, ...extra });

@@ -63,7 +63,7 @@ npx vibechecker /path/to/MiApp            # or: node dist/cli.js /path/to/MiApp
 npx vibechecker /path/to/MiApp --port 4321 --no-open
 ```
 
-`vibechecker [dir] [--port N] [--no-open]`: `dir` defaults to the current folder, `--port` picks the port (a free one by default) and `--no-open` prints the URL instead of opening the browser. Stop it with Ctrl-C.
+`vibechecker [dir] [--port N | --port=N] [--no-open]`: `dir` defaults to the current folder, `--port` picks the port (a free one by default) and `--no-open` prints the URL instead of opening the browser. Stop it with Ctrl-C.
 
 VibeChecker never builds your project. The exact layer reads the index that Xcode (or `swift build`) already wrote, so build in Xcode as usual and the map catches up.
 

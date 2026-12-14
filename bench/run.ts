@@ -9,6 +9,7 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { ProjectSession } from '../src/core/session.js';
+import { findHelper } from '../src/lang/swift/exactIndex.js';
 import { gateFailures, median, recordMaxDelay } from './gate.js';
 import { generateProject } from './generate.js';
 
@@ -105,7 +106,7 @@ const timeout = (t: number, msg: string): Promise<never> =>
   new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), t).unref());
 
 /** Mide la capa rápida: primer mapa y guardar → patch. */
-async function fastPhase(): Promise<{ open: number; patch: number }> {
+async function fastPhase(): Promise<{ open: number; patch: number; block: number }> {
   const t0 = performance.now();
   const s = await ProjectSession.open(PROJECT, { watch: false, exact: false });
   const open = performance.now() - t0;
@@ -122,7 +123,7 @@ async function fastPhase(): Promise<{ open: number; patch: number }> {
     }
     note(`patch samples: ${times.map(ms).join(', ')} (gate = median, max ${ms(Math.max(...times))})`);
     note(`max block during fast-only patches (reference, not gated): ${ms(rec.max())}`);
-    return { open, patch: median(times) };
+    return { open, patch: median(times), block: rec.max() };
   } finally {
     await s.close();
   }
@@ -137,6 +138,8 @@ async function hasSwift(): Promise<boolean> {
   }
 }
 
+class BuildFailed extends Error {}
+
 /** Compila el paquete generado una vez (para el índice); se omite si ya hay índice de estas fuentes. */
 async function ensureIndex(): Promise<void> {
   const units = await stat(join(PROJECT, '.build/out/v5/units')).then((s) => s.isDirectory(), () => false);
@@ -147,7 +150,13 @@ async function ensureIndex(): Promise<void> {
     return;
   }
   const t = performance.now();
-  await execFileP('swift', ['build'], { cwd: PROJECT, timeout: 600_000, maxBuffer: 64 << 20 });
+  try {
+    await execFileP('swift', ['build'], { cwd: PROJECT, timeout: 600_000, maxBuffer: 64 << 20 });
+  } catch (e) {
+    const err = e as { stderr?: string; message?: string };
+    const line = (err.stderr ?? '').split('\n').find((l) => /error:/.test(l)) ?? err.message ?? String(e);
+    throw new BuildFailed(line.trim().slice(0, 160));
+  }
   await writeFile(BUILD_STAMP, JSON.stringify({ sources }));
   note(`swift build in ${ms(performance.now() - t)}`);
 }
@@ -156,7 +165,16 @@ async function ensureIndex(): Promise<void> {
 async function exactPhase(): Promise<number | string> {
   if (process.platform !== 'darwin') return `n/a (exact layer is macOS-only; platform ${process.platform})`;
   if (!(await hasSwift())) return 'n/a (swift not found)';
-  await ensureIndex();
+  if (!(await findHelper())) {
+    note('warning: the index helper is not built (cd swift-helper && swift build -c release): the exact layer cannot load');
+    return 'n/a (index helper not built)';
+  }
+  try {
+    await ensureIndex();
+  } catch (e) {
+    if (e instanceof BuildFailed) return `n/a (swift build failed: ${e.message})`;
+    throw e;
+  }
   const s = await ProjectSession.open(PROJECT, { watch: false, exact: true });
   const rec = recordMaxDelay(PERIOD_MS, performance.now());
   const timer = setInterval(() => rec.tick(performance.now()), PERIOD_MS);
@@ -167,6 +185,8 @@ async function exactPhase(): Promise<number | string> {
     const refresh = performance.now() - t;
     const ex = s.snapshot().exact;
     if (!ex.available) return `n/a (exact layer unavailable: ${ex.reason ?? 'unknown'})`;
+    // sin archivos indexados la medida no ejercita la capa exacta: no se confía en ella
+    if (ex.indexedFiles === 0) return 'n/a (exact layer loaded but indexed no files)';
     const afterRefresh = rec.max();
     note(`exact refresh: ${ms(refresh)}, indexed ${ex.indexedFiles}, stale ${ex.staleFiles}, max block ${ms(afterRefresh)}`);
     rec.reset(performance.now());
@@ -181,11 +201,14 @@ async function exactPhase(): Promise<number | string> {
 
 async function main(): Promise<void> {
   await ensureProject();
-  const { open, patch } = await fastPhase();
+  const { open, patch, block: fastBlock } = await fastPhase();
   console.log(`open: ${Math.round(open)} ms`);
   console.log(`patch: ${Math.round(patch)} ms`);
   const block = await exactPhase();
   console.log(typeof block === 'number' ? `exact-merge-max-block: ${Math.round(block)} ms` : `exact-merge-max-block: ${block}`);
+  if (typeof block === 'number') {
+    note(`exact-phase max block ${ms(block)} vs fast-only ${ms(fastBlock)} (delta ${block - fastBlock >= 0 ? '+' : ''}${ms(block - fastBlock)})`);
+  }
   const failures = gateFailures({ open, patch, block: typeof block === 'number' ? block : null });
   if (failures.length > 0) {
     note(`FAIL: ${failures.join('; ')}`);

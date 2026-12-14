@@ -132,6 +132,8 @@ function start(): void {
   // Reintento de la foto mientras el socket sigue abierto (si no, la cola crecería para siempre).
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let retryAttempt = 0;
+  /** Último fallo de la foto (null: al día). Mientras haya uno, el mapa está «en pausa». */
+  let lastFailure: string | null = null;
   const scheduleRetry = (): number => {
     const ms = retryDelay(retryAttempt++);
     if (retryTimer !== undefined) clearTimeout(retryTimer);
@@ -147,6 +149,8 @@ function start(): void {
     const gen = ++generation;
     if (retryTimer !== undefined) clearTimeout(retryTimer);
     retryTimer = undefined;
+    // el aviso no promete una espera mientras la petición está en curso
+    if (lastFailure !== null && canvas !== null) showNotice(failureNotice(lastFailure, null));
     sync.begin();
     fetching = Promise.all([getSnapshot(), canvas === null ? fontsReady() : Promise.resolve()])
       .then(([s]) => {
@@ -159,6 +163,8 @@ function start(): void {
           return;
         }
         retryAttempt = 0;
+        lastFailure = null;
+        topbar.setPaused(false);
         const changed = new Set<NodeId>();
         if (prev) {
           const keys = new Set([...Object.keys(prev.sessionChanges), ...Object.keys(next.sessionChanges)]);
@@ -170,6 +176,8 @@ function start(): void {
       .catch((e: unknown) => {
         if (gen !== generation) return;
         sync.fail();
+        lastFailure = errorText(e);
+        topbar.setPaused(true);
         if (canvas === null) {
           if (e instanceof ApiError && e.status === 403) {
             showMessage('Sin acceso: abre la dirección que mostró vibechecker al arrancar (incluye la llave).');

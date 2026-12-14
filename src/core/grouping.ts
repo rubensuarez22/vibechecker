@@ -28,10 +28,22 @@ export function placeFile(relFile: string, sourceRoot: string, config: VibeConfi
     else groups = folders.slice(i, i + 2);
   }
 
+  // Gana el glob más específico (prefijo literal más largo); empate: orden de la config.
+  let best: { id: string; confirmed: boolean; spec: number } | null = null;
   for (const l of config.layers) {
-    if (l.paths.length > 0 && picomatch.isMatch(relFile, l.paths, { dot: true })) {
-      return { groups, layer: l.id, layerGuessed: !l.confirmed };
+    for (const glob of l.paths) {
+      const spec = globSpecificity(glob);
+      if ((best === null || spec > best.spec) && picomatch.isMatch(relFile, glob, { dot: true })) {
+        best = { id: l.id, confirmed: l.confirmed, spec };
+      }
     }
   }
+  if (best !== null) return { groups, layer: best.id, layerGuessed: !best.confirmed };
   return { groups, layer: dictLayer, layerGuessed: dictLayer !== null };
+}
+
+/** Largo del prefijo literal de un glob, antes del primer metacarácter. */
+export function globSpecificity(glob: string): number {
+  const i = glob.search(/[*?[\]{}()!+@]/);
+  return i < 0 ? glob.length : i;
 }

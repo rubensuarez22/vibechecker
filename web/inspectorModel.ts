@@ -21,11 +21,15 @@ export interface InspectorModel {
   context: string;
   change: { text: string; changed: boolean };
   health: HealthLine[];
+  /** usedBy/uses: tipos distintos fuera del nodo (como fan-in/fan-out en Salud); confirmed/probable/ambiguous: flechas salientes. */
   connections: { usedBy: number; uses: number; confirmed: number; probable: number; ambiguous: number };
   functions: { id: NodeId; label: string }[];
   violations: string[];
-  /** Llamadas/referencias sin resolver del nodo y sus descendientes (D1). */
+  /** En grupos la lista se corta en LIST_CAP: cuántas faltan («y N más»). */
+  violationsMore: number;
+  /** Llamadas/referencias sin resolver del nodo y sus descendientes (D1; el nodo que llama las lista todas). */
   unresolved: string[];
+  unresolvedMore: number;
   canOpen: boolean;
   node: GraphNode | null;
 }
@@ -43,6 +47,17 @@ const METRIC_NAMES: [keyof Omit<NodeMetrics, 'health'>, string][] = [
 const VERB: Record<EdgeKind, string> = {
   calls: 'llama a', uses: 'usa', creates: 'crea', implements: 'implementa', inherits: 'hereda de',
 };
+/** Clase de arista como verbo corto (`llama · crea`). */
+const KIND_WORD: Record<EdgeKind, string> = {
+  calls: 'llama', uses: 'usa', creates: 'crea', implements: 'implementa', inherits: 'hereda',
+};
+export function kindsText(kinds: readonly EdgeKind[]): string {
+  return kinds.map((k) => KIND_WORD[k]).join(' · ');
+}
+
+/** Tope de filas en las listas de un grupo. */
+export const LIST_CAP = 50;
+
 const CONF_WORD: Record<Confidence, string> = { confirmed: 'confirmada', probable: 'probable', ambiguous: 'ambigua' };
 
 const CHANGE_TEXT = { added: 'agregado en la sesión', modified: 'modificado en la sesión', removed: 'eliminado en la sesión' } as const;
@@ -60,6 +75,18 @@ function displayName(byId: Map<NodeId, GraphNode>, id: NodeId): string {
     if (p?.kind === 'type') return `${p.name}.${n.name}`;
   }
   return n.name;
+}
+
+/** Tipo (ancestro o él mismo) de un nodo; si no tiene, el propio id. */
+function typeIdOf(byId: Map<NodeId, GraphNode>, id: NodeId): NodeId {
+  let cur = byId.get(id);
+  const seen = new Set<NodeId>();
+  while (cur && !seen.has(cur.id)) {
+    if (cur.kind === 'type') return cur.id;
+    seen.add(cur.id);
+    cur = cur.parent === null ? undefined : byId.get(cur.parent);
+  }
+  return id;
 }
 
 function typeName(byId: Map<NodeId, GraphNode>, id: NodeId): string {
@@ -123,7 +150,7 @@ function emptyModel(id: NodeId, title: string, kind: InspectorModel['kind']): In
   return {
     id, kind, kicker: '', title, subtitle: '', context: '', change: { text: '', changed: false }, health: [],
     connections: { usedBy: 0, uses: 0, confirmed: 0, probable: 0, ambiguous: 0 },
-    functions: [], violations: [], unresolved: [], canOpen: false, node: null,
+    functions: [], violations: [], violationsMore: 0, unresolved: [], unresolvedMore: 0, canOpen: false, node: null,
   };
 }
 
@@ -166,18 +193,23 @@ export function inspectorModel(s: ProjectSnapshot, id: NodeId): InspectorModel {
   const change = ch ? { text: CHANGE_TEXT[ch], changed: true } : { text: 'sin cambios en la sesión', changed: false };
   const subtitle = [kicker, context, change.text].filter((x) => x !== '').join(' · ');
 
-  // conexiones: entrantes desde fuera / salientes hacia fuera; la confianza, de las salientes
+  // conexiones: tipos distintos que lo usan / que usa (fuera de su subárbol); la confianza, por flecha saliente
   const connections = { usedBy: 0, uses: 0, confirmed: 0, probable: 0, ambiguous: 0 };
+  const usedBy = new Set<NodeId>();
+  const uses = new Set<NodeId>();
   const edgeById = new Map<string, GraphEdge>();
+  const typeKey = (x: NodeId): NodeId => typeIdOf(byId, x);
   for (const e of s.edges) {
     edgeById.set(e.id, e);
     const fromIn = tree.has(e.from);
     const toIn = tree.has(e.to);
     if (fromIn && !toIn) {
-      connections.uses++;
+      uses.add(typeKey(e.to));
       connections[e.confidence]++;
-    } else if (!fromIn && toIn) connections.usedBy++;
+    } else if (!fromIn && toIn) usedBy.add(typeKey(e.from));
   }
+  connections.usedBy = usedBy.size;
+  connections.uses = uses.size;
 
   // violaciones (de aristas y de llamadas sin resolver) cuyo origen está en el subárbol
   const unresolvedByKey = new Map<string, UnresolvedCall>();
@@ -197,7 +229,13 @@ export function inspectorModel(s: ProjectSnapshot, id: NodeId): InspectorModel {
     violations.push(`${VERB[e.kind]} ${displayName(byId, e.to)}${amb} · ${layer}`);
   }
 
-  const unresolved = s.unresolved.filter((u) => tree.has(u.from)).map(unresolvedText);
+  const allUnresolved = s.unresolved.filter((u) => tree.has(u.from)).map(unresolvedText);
+  // un grupo puede juntar miles: se cortan; el nodo que llama las lista todas (D1)
+  const cap = n.kind === 'group' ? LIST_CAP : Infinity;
+  const unresolved = allUnresolved.slice(0, cap);
+  const unresolvedMore = allUnresolved.length - unresolved.length;
+  const shownViolations = violations.slice(0, cap);
+  const violationsMore = violations.length - shownViolations.length;
 
   const functions = s.nodes
     .filter((c) => c.parent === id && c.kind === 'function')
@@ -215,8 +253,10 @@ export function inspectorModel(s: ProjectSnapshot, id: NodeId): InspectorModel {
     health: healthLines(s.metrics[id]),
     connections,
     functions,
-    violations,
+    violations: shownViolations,
+    violationsMore,
     unresolved,
+    unresolvedMore,
     canOpen: n.kind !== 'group' && n.file !== undefined,
     node: n,
   };
@@ -283,6 +323,13 @@ export function layerChoice(s: ProjectSnapshot, id: NodeId): LayerChoice | null 
   const options = s.config.layers.map((l) => ({ id: l.id, name: l.name }));
   const set = s.config.layers.find((l) => l.paths.includes(`${folder}/**`) || l.paths.includes(folder));
   if (set) return { folder, current: set.id, confirmed: set.confirmed, options };
+  // carpeta anidada bajo un glob padre: la capa que ya tienen sus tipos, si es una sola
+  const types = s.nodes.filter((x) => x.kind === 'type' && x.file !== undefined && x.file.startsWith(`${folder}/`) && x.layer !== undefined);
+  const layers = new Set(types.map((x) => x.layer!));
+  if (layers.size === 1) {
+    const only = [...layers][0]!;
+    if (options.some((o) => o.id === only)) return { folder, current: only, confirmed: types.every((x) => x.layerGuessed !== true), options };
+  }
   const guess = layerOfFolder(folder.split('/').pop() ?? '');
   return { folder, current: guess !== null && options.some((o) => o.id === guess) ? guess : null, confirmed: false, options };
 }

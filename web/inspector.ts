@@ -6,7 +6,7 @@ import { post } from './api.js';
 import { h, platform, preserveFocus } from './dom.js';
 import type { Selection } from './canvas.js';
 import type { ViewEdge, ViewNode } from './view.js';
-import { edgeInspectorModel, editorLabel, inspectorModel, layerChoice, type InspectorModel } from './inspectorModel.js';
+import { edgeInspectorModel, editorLabel, inspectorModel, kindsText, layerChoice, type InspectorModel } from './inspectorModel.js';
 
 export interface Inspector {
   setSnapshot(s: ProjectSnapshot): void;
@@ -44,6 +44,13 @@ function swatch(c: Confidence): SVGSVGElement {
 
 const GLYPH_CLASS: Record<string, string> = { '●': 'h-ok', '▲': 'h-attention', '✕': 'h-risk', '◌': 'h-nodata nodata', '⧖': 'h-stale' };
 
+/** ✕ visible (oculto al lector) + «Violación:» solo para el lector. */
+function violationMark(): HTMLElement {
+  return h('span', {}, h('span', { class: 't-red', 'aria-hidden': 'true' }, '✕'), h('span', { class: 'vc-sr' }, 'Violación:'));
+}
+
+const more = (n: number): HTMLElement | null => (n > 0 ? h('li', { class: 'vc-muted' }, `y ${n} más`) : null);
+
 function section(title: string, ...body: (Node | null)[]): HTMLElement {
   return h('section', { class: 'vc-sec' }, h('h3', {}, title), ...body);
 }
@@ -70,46 +77,84 @@ export function createInspector(host: HTMLElement): Inspector {
     );
   };
 
+  // Acciones en curso: el control se marca aria-disabled (no `disabled`, que en Chrome/Safari manda el foco a
+  // <body>) y las activaciones se ignoran mientras dura.
+  const inFlight = new Set<string>();
+  /** Capa elegida en el selector y aún no aplicada (sobrevive a los repintados), por grupo. */
+  const drafts = new Map<NodeId, string>();
+
   const layerSelect = (s: ProjectSnapshot, id: NodeId): HTMLElement | null => {
     const c = layerChoice(s, id);
     if (!c) return null;
-    const select = h('select', { id: 'vc-layer-select', 'data-key': 'layer' });
-    if (c.current === null) select.append(h('option', { value: '', disabled: true, selected: true }, 'Elige una capa'));
+    const key = `layer:${id}`;
+    const busy = inFlight.has(key);
+    if (!busy && drafts.get(id) === c.current) drafts.delete(id); // ya aplicada
+    const select = h('select', { id: 'vc-layer-select', 'data-key': 'layer', 'aria-describedby': 'vc-layer-note' });
+    if (c.current === null) select.append(h('option', { value: '', disabled: true }, 'Elige una capa'));
     for (const o of c.options) {
       const guessed = o.id === c.current && !c.confirmed ? ' (adivinada)' : '';
-      select.append(h('option', { value: o.id, selected: o.id === c.current }, `${o.name}${guessed}`));
+      select.append(h('option', { value: o.id }, `${o.name}${guessed}`));
     }
-    const key = `layer:${id}`;
+    select.value = drafts.get(id) ?? c.current ?? '';
+    const apply = h('button', { type: 'button', class: 'vc-btn', 'data-key': 'layer-apply' }, busy ? 'Aplicando…' : 'Aplicar');
+    const syncApply = (): void => {
+      const off = busy || select.value === '' || (select.value === c.current && c.confirmed);
+      apply.setAttribute('aria-disabled', String(off));
+    };
+    syncApply();
     select.addEventListener('change', () => {
+      drafts.set(id, select.value);
+      syncApply();
+    });
+    apply.addEventListener('click', () => {
+      if (apply.getAttribute('aria-disabled') === 'true') return;
       const layerId = select.value;
-      select.disabled = true;
+      drafts.set(id, layerId);
+      inFlight.add(key);
       errors.delete(key);
+      render();
       post('/api/layers', { folder: c.folder, layerId })
-        // el patch con la config nueva repinta; si no llegara, se repinta igual en 3 s
-        .then(() => setTimeout(render, 3000))
+        .then(() => {
+          inFlight.delete(key);
+          render();
+          // si el patch con la config nueva no llegara, se suelta el borrador igual
+          setTimeout(() => {
+            if (drafts.get(id) === layerId) drafts.delete(id);
+            render();
+          }, 3000);
+        })
         .catch((e: unknown) => {
-          // 409: la config no se pudo leer o escribir; el servidor explica por qué
+          // 400/409: el servidor explica por qué (p. ej. la config no se pudo leer)
+          inFlight.delete(key);
+          drafts.delete(id);
           errors.set(key, `No se pudo asignar la capa: ${errorText(e)}`);
           render();
         });
     });
     return h('div', { class: 'vc-layer' },
       h('label', { for: 'vc-layer-select' }, 'Esta carpeta es la capa…'),
-      select,
-      c.confirmed ? null : h('p', { class: 'vc-hint' }, 'Adivinada por el nombre de la carpeta'),
+      h('div', { class: 'vc-layer-row' }, select, apply),
+      h('p', { class: 'vc-hint', id: 'vc-layer-note' }, c.confirmed ? 'Asignada en .vibechecker.json' : 'Adivinada: elige la capa y pulsa Aplicar'),
       errorLine(key));
   };
 
   const openButton = (m: InspectorModel): HTMLElement | null => {
     if (!m.canOpen || !m.node || !snapshot) return null;
-    const btn = h('button', { type: 'button', class: 'vc-btn primary', 'data-key': 'open' }, editorLabel(m.node, snapshot.config, platform()));
     const key = `open:${m.id}`;
+    const btn = h('button', {
+      type: 'button', class: 'vc-btn primary', 'data-key': 'open', 'aria-disabled': String(inFlight.has(key)),
+    }, editorLabel(m.node, snapshot.config, platform()));
     btn.addEventListener('click', () => {
-      btn.disabled = true;
+      if (inFlight.has(key)) return;
+      inFlight.add(key);
       errors.delete(key);
+      render();
       post('/api/open', { nodeId: m.id })
         .catch((e: unknown) => errors.set(key, errorText(e)))
-        .finally(() => render());
+        .finally(() => {
+          inFlight.delete(key);
+          render();
+        });
     });
     return h('div', {}, btn, errorLine(key));
   };
@@ -134,21 +179,23 @@ export function createInspector(host: HTMLElement): Inspector {
           h('span', { class: 'vc-muted' }, `· ${l.word}`))))));
     }
     if (m.kind !== 'ghost' && m.kind !== 'lane' && m.kind !== 'unknown') {
-      parts.push(section(`Violaciones (${m.violations.length})`, m.violations.length === 0
+      const nViol = m.violations.length + m.violationsMore;
+      parts.push(section(`Violaciones (${nViol})`, nViol === 0
         ? h('p', { class: 'vc-muted' }, 'Ninguna')
         : h('ul', { class: 'vc-rows' }, ...m.violations.map((v) =>
-          h('li', {}, h('span', { class: 't-red', 'aria-label': 'Violación:' }, '✕'), ` ${v}`)))));
-      if (m.unresolved.length > 0) {
-        parts.push(section(`Sin resolver (${m.unresolved.length})`,
-          h('ul', { class: 'vc-rows' }, ...m.unresolved.map((u) => h('li', {}, u)))));
+          h('li', {}, violationMark(), ` ${v}`)), more(m.violationsMore))));
+      const nUnres = m.unresolved.length + m.unresolvedMore;
+      if (nUnres > 0) {
+        parts.push(section(`Sin resolver (${nUnres})`,
+          h('ul', { class: 'vc-rows' }, ...m.unresolved.map((u) => h('li', {}, u)), more(m.unresolvedMore))));
       }
       const c = m.connections;
       parts.push(section('Conexiones',
         h('p', {}, `Usado por ${c.usedBy} · usa ${c.uses}`),
         h('ul', { class: 'vc-rows' },
-          h('li', {}, swatch('confirmed'), ` ${plural(c.confirmed, 'confirmada', 'confirmadas')}`),
-          h('li', {}, swatch('probable'), ` ${plural(c.probable, 'probable', 'probables')}`),
-          h('li', {}, swatch('ambiguous'), ` ${plural(c.ambiguous, 'ambigua', 'ambiguas')} ?`))));
+          h('li', {}, swatch('confirmed'), ` ${plural(c.confirmed, 'flecha confirmada', 'flechas confirmadas')}`),
+          h('li', {}, swatch('probable'), ` ${plural(c.probable, 'flecha probable', 'flechas probables')}`),
+          h('li', {}, swatch('ambiguous'), ` ${plural(c.ambiguous, 'flecha ambigua', 'flechas ambiguas')} ?`))));
       if (m.functions.length > 0) {
         parts.push(section('Funciones',
           h('ul', { class: 'vc-rows mono' }, ...m.functions.map((f) => h('li', {}, f.label)))));
@@ -166,12 +213,12 @@ export function createInspector(host: HTMLElement): Inspector {
       h('div', { class: 'vc-titleblock' },
         h('p', { class: 'vc-lettering' }, word),
         h('h2', {}, m.title),
-        h('p', { class: 'vc-sub' }, e.kinds.join(' · '))),
+        h('p', { class: 'vc-sub' }, kindsText(e.kinds))),
       section('Referencias', h('ul', { class: 'vc-rows vc-edge-rows' }, ...m.rows.map((r) =>
         h('li', {},
           h('div', {}, swatch(r.confidence), ` ${r.text}`),
           r.awaiting ? h('div', { class: 'vc-muted' }, h('span', { class: 'h-stale' }, '⧖'), ' esperando confirmación') : null,
-          r.violation ? h('div', { class: 't-red' }, `✕ ${r.violation}`) : null,
+          r.violation ? h('div', { class: 't-red' }, violationMark(), ` ${r.violation}`) : null,
           r.candidates.length > 0
             ? h('div', { class: 'vc-cands' }, h('span', { class: 'vc-muted' }, `Candidatas (${r.candidates.length}):`),
               h('ul', { class: 'mono' }, ...r.candidates.map((c) => h('li', {}, c))))
@@ -199,7 +246,7 @@ export function createInspector(host: HTMLElement): Inspector {
       if (sel?.kind === 'edge') {
         const cur = sel.edge.id;
         const e = g.edges.find((x) => x.id === cur);
-        if (e) sel = { kind: 'edge', edge: e };
+        sel = e ? { kind: 'edge', edge: e } : null; // la flecha ya no está: nada seleccionado
         render();
       }
     },

@@ -5,8 +5,9 @@ import type { ProjectSnapshot } from '../../src/core/snapshot.js';
 import type { UnresolvedCall } from '../../src/model/graph.js';
 import { unresolvedCallKey } from '../../src/core/rules.js';
 import { breadcrumb, search, visibleGraph, type ViewState } from '../../web/view.js';
-import { edgeInspectorModel, editorLabel, inspectorModel, layerChoice } from '../../web/inspectorModel.js';
-import { branchText, exactNotice, liveText, topbarModel } from '../../web/topbarModel.js';
+import { edgeInspectorModel, editorLabel, inspectorModel, kindsText, layerChoice, LIST_CAP } from '../../web/inspectorModel.js';
+import { isTextEntry } from '../../web/dom.js';
+import { branchText, exactNotice, liveStatus, topbarModel } from '../../web/topbarModel.js';
 
 const BASIC = fileURLToPath(new URL('../../fixtures/swift/Basic/', import.meta.url));
 const F = 'Sources/Basic/Presentation/CheckoutViewModel.swift';
@@ -178,9 +179,11 @@ describe('barra superior (modelo puro)', () => {
   it('cambios de la sesión y estado en vivo', () => {
     const s: ProjectSnapshot = { ...snap, sessionChanges: { [CVM]: 'modified', [WARM]: 'added', x: 'removed' } };
     expect(topbarModel(s, visibleGraph(s, allOpen(s))).changes).toBe(3);
-    expect(liveText(3, true)).toBe('En vivo: 3 cambios en la sesión');
-    expect(liveText(1, true)).toBe('En vivo: 1 cambio en la sesión');
-    expect(liveText(3, false)).toBe('Sin conexión: reconectando…');
+    expect(liveStatus(3, { connected: true, paused: false })).toEqual({ glyph: '●', text: 'En vivo: 3 cambios en la sesión', live: true });
+    expect(liveStatus(1, { connected: true, paused: false }).text).toBe('En vivo: 1 cambio en la sesión');
+    expect(liveStatus(3, { connected: false, paused: false })).toEqual({ glyph: '◌', text: 'Sin conexión: reconectando…', live: false });
+    // tras un fallo de la foto, el mapa no está al día aunque el socket siga abierto
+    expect(liveStatus(3, { connected: true, paused: true })).toEqual({ glyph: '◌', text: 'En pausa…', live: false });
   });
 
   it('aviso de capa exacta', () => {
@@ -196,5 +199,53 @@ describe('barra superior (modelo puro)', () => {
 
   it('banner de cambio de rama', () => {
     expect(branchText('etapa-1', 'main')).toBe('La rama cambió de etapa-1 a main. Los cambios resaltados se comparan con la foto de etapa-1.');
+  });
+});
+
+describe('ronda de arreglos 1', () => {
+  it('Conexiones cuenta tipos distintos (como Salud) y las filas por confianza son flechas', () => {
+    const c = inspectorModel(snap, CVM).connections;
+    expect(c.uses).toBe(3); // OrderRepository, Cache, PlaceOrderUseCase
+    expect(c.usedBy).toBe(0);
+    expect(c.probable + c.ambiguous + c.confirmed).toBe(6);
+    const usecase = inspectorModel(snap, 'Sources/Basic/Domain/PlaceOrderUseCase.swift#PlaceOrderUseCase');
+    expect(usecase.connections.usedBy).toBe(snap.metrics['Sources/Basic/Domain/PlaceOrderUseCase.swift#PlaceOrderUseCase']!.fanIn.value);
+  });
+
+  it('layerChoice de un grupo anidado bajo un glob padre toma la capa de sus nodos', () => {
+    const config = {
+      ...snap.config,
+      layers: snap.config.layers.map((l) => (l.id === 'presentation' ? { ...l, paths: ['Sources/Basic/**'], confirmed: true } : l)),
+    };
+    const nodes = snap.nodes.map((n) => (n.id.startsWith('Sources/Basic/Data/') ? { ...n, layer: 'presentation', layerGuessed: false } : n));
+    const c = layerChoice({ ...snap, config, nodes }, 'group:Sources/Basic/Data')!;
+    expect(c.current).toBe('presentation');
+    expect(c.confirmed).toBe(true);
+  });
+
+  it('en un grupo, Sin resolver y Violaciones se cortan en LIST_CAP con "y N más"; el nodo que llama los lista todos', () => {
+    const many = Array.from({ length: LIST_CAP + 10 }, (_, i) => call({ evidence: { file: F, line: 100 + i } }));
+    const s: ProjectSnapshot = { ...snap, unresolved: many };
+    const g = inspectorModel(s, 'group:Sources/Basic/Presentation');
+    expect(g.unresolved).toHaveLength(LIST_CAP);
+    expect(g.unresolvedMore).toBe(10);
+    const w = inspectorModel(s, WARM);
+    expect(w.unresolved).toHaveLength(LIST_CAP + 10);
+    expect(w.unresolvedMore).toBe(0);
+    expect(g.violationsMore).toBe(0);
+  });
+
+  it('las clases de arista se dicen con verbos', () => {
+    expect(kindsText(['calls', 'creates', 'uses'])).toBe('llama · crea · usa');
+  });
+
+  it('solo los campos de texto cuentan como escribir', () => {
+    expect(isTextEntry('INPUT', 'search', false)).toBe(true);
+    expect(isTextEntry('INPUT', '', false)).toBe(true);
+    expect(isTextEntry('INPUT', 'checkbox', false)).toBe(false);
+    expect(isTextEntry('BUTTON', '', false)).toBe(false);
+    expect(isTextEntry('TEXTAREA', '', false)).toBe(true);
+    expect(isTextEntry('SELECT', '', false)).toBe(true);
+    expect(isTextEntry('DIV', '', true)).toBe(true);
   });
 });

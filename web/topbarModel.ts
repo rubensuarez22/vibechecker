@@ -21,9 +21,14 @@ export function topbarModel(s: ProjectSnapshot, g: { nodes: ViewNode[]; edges: V
   return { percent, unresolved, confirmedText, changes: Object.keys(s.sessionChanges).length, exact: exactNotice(s.exact) };
 }
 
-export function liveText(changes: number, connected: boolean): string {
-  if (!connected) return 'Sin conexión: reconectando…';
-  return `En vivo: ${changes} ${changes === 1 ? 'cambio' : 'cambios'} en la sesión`;
+/**
+ * Estado en vivo: ● solo si el socket está abierto y la foto al día. Tras un fallo de la foto el mapa
+ * está en pausa (los patches esperan), aunque el socket siga abierto.
+ */
+export function liveStatus(changes: number, st: { connected: boolean; paused: boolean }): { glyph: string; text: string; live: boolean } {
+  if (!st.connected) return { glyph: '◌', text: 'Sin conexión: reconectando…', live: false };
+  if (st.paused) return { glyph: '◌', text: 'En pausa…', live: false };
+  return { glyph: '●', text: `En vivo: ${changes} ${changes === 1 ? 'cambio' : 'cambios'} en la sesión`, live: true };
 }
 
 /** Aviso de capa exacta: sin capa, su motivo; con archivos viejos, cuántos esperan. */

@@ -110,6 +110,8 @@ Optional, at the root of the analyzed project. Assigning a folder to a layer fro
 | `editor` | Optional: `xed`, `code` or `cursor` for "open in editor". |
 | `maxAmbiguousCandidates` | A call with more possible targets than this (default 5) is not drawn; it is listed as unresolved instead. |
 
+When several layer globs match a file, the most specific one wins: the glob with the longest literal prefix before its first wildcard (`*`, `?`, `[`, `{`, …). On a tie, the layer listed first wins. So `Sources/App/Presentation/Checkout/**` in `domain` overrides `Sources/App/Presentation/**` in `presentation` for the files under `Checkout/`, while the rest of `Presentation/` stays in `presentation`.
+
 If the file is invalid, VibeChecker warns, uses the defaults and does not overwrite it.
 
 ### Development

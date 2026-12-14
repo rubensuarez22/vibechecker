@@ -77,5 +77,7 @@ describe('reintento de la foto con el socket abierto (arrastre de la Tarea 12)',
 
   it('el aviso dice la verdad: qué falló y cuándo se reintenta', () => {
     expect(failureNotice('Error 500', 4000)).toBe('No se pudo actualizar el mapa: Error 500. Se reintenta en 4 s.');
+    // con la petición en curso no se promete una espera
+    expect(failureNotice('Error 500', null)).toBe('No se pudo actualizar el mapa: Error 500. Reintentando…');
   });
 });

@@ -13,7 +13,7 @@ export interface PatchSync<S, P> {
    * esa foto puede ser anterior a lo descartado, hay que pedir otra (`begin` de nuevo).
    */
   end(snapshot: S): S | null;
-  /** Falló la foto: la cola se conserva para el siguiente intento. */
+  /** Falló la foto: no aplica nada; los patches siguen encolándose hasta que un nuevo intento termine. */
   fail(): void;
   /** Hay una sincronización sin terminar: quien llama debe reintentar. */
   pending(): boolean;
@@ -55,7 +55,9 @@ export function createPatchSync<S, P>(apply: (s: S, p: P) => S, opts: { maxQueue
       return s;
     },
     fail() {
-      /* sigue encolando: syncing queda en true */
+      /* no cambia nada a propósito: syncing sigue en true y los patches siguen encolándose (con tope).
+         El próximo begin() descarta la cola (la foto pedida después ya los incluye); un end() sin begin()
+         la aplicaría. Quien llama debe reintentar mientras pending() sea true. */
     },
     pending() {
       return syncing;
@@ -71,9 +73,10 @@ export function retryDelay(attempt: number): number {
   return Math.min(RETRY_BASE_MS * 2 ** attempt, RETRY_MAX_MS);
 }
 
-/** Aviso al fallar la foto: qué pasó y cuándo se reintenta. */
-export function failureNotice(error: string, delayMs: number): string {
-  return `No se pudo actualizar el mapa: ${error}. Se reintenta en ${Math.round(delayMs / 1000)} s.`;
+/** Aviso al fallar la foto: qué pasó y cuándo se reintenta (`null`: el reintento ya está en curso). */
+export function failureNotice(error: string, delayMs: number | null): string {
+  const next = delayMs === null ? 'Reintentando…' : `Se reintenta en ${Math.round(delayMs / 1000)} s.`;
+  return `No se pudo actualizar el mapa: ${error}. ${next}`;
 }
 
 export const RECONNECT_BASE_MS = 500;

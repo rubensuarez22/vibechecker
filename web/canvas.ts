@@ -9,6 +9,8 @@ import {
   type ViewEdge, type ViewNode, type ViewState,
 } from './view.js';
 
+import { isTyping } from './dom.js';
+
 cytoscape.use(fcose);
 
 export type Selection = { kind: 'node'; node: ViewNode } | { kind: 'edge'; edge: ViewEdge } | null;
@@ -742,8 +744,7 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
   container.addEventListener('keydown', onCanvasKey);
   const onDocKey = (ev: KeyboardEvent): void => {
     if (ev.key !== 'Escape') return;
-    const t = ev.target as HTMLElement | null;
-    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return;
+    if (isTyping(ev.target)) return;
     select(null);
   };
   document.addEventListener('keydown', onDocKey);

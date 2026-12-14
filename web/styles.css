@@ -272,3 +272,9 @@ body {
 .vc-search { flex: 0 1 280px; min-width: 160px; }
 .vc-search-input { width: 100%; }
 .vc-search-input::-webkit-search-cancel-button { display: none; }
+/* ronda 1: el anillo de foco de las migas no se recorta; acciones en curso; fila del selector de capa */
+.vc-path { padding: 3px 3px; }
+.vc-crumbs .crumb:focus-visible { outline-offset: -2px; }
+.vc-btn[aria-disabled="true"] { opacity: 0.6; cursor: default; }
+.vc-layer-row { display: flex; gap: 8px; }
+.vc-layer-row select { flex: 1; min-width: 0; }

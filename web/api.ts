@@ -18,8 +18,19 @@ async function errorOf(res: Response): Promise<ApiError> {
   return new ApiError(res.status, msg);
 }
 
+export const SNAPSHOT_TIMEOUT_MS = 15_000;
+
 export async function getSnapshot(): Promise<ProjectSnapshot> {
-  const res = await fetch('/api/snapshot', { headers: { accept: 'application/json' }, cache: 'no-store' });
+  let res: Response;
+  try {
+    // una petición colgada falla y se reintenta (web/main.ts)
+    res = await fetch('/api/snapshot', {
+      headers: { accept: 'application/json' }, cache: 'no-store', signal: AbortSignal.timeout(SNAPSHOT_TIMEOUT_MS),
+    });
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'TimeoutError') throw new Error(`la foto tardó más de ${SNAPSHOT_TIMEOUT_MS / 1000} s`);
+    throw e;
+  }
   if (!res.ok) throw await errorOf(res);
   return (await res.json()) as ProjectSnapshot;
 }

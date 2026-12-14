@@ -27,10 +27,19 @@ export function preserveFocus(container: HTMLElement, rebuild: () => void): void
   next?.focus({ preventScroll: true });
 }
 
+const NON_TEXT_INPUTS = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file', 'image', 'hidden']);
+
+/** ¿Es un campo donde se escribe? (puro: etiqueta, `type` del input, contentEditable) */
+export function isTextEntry(tag: string, type: string, editable: boolean): boolean {
+  if (editable) return true;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return tag === 'INPUT' && !NON_TEXT_INPUTS.has(type.toLowerCase());
+}
+
 /** ¿El evento de teclado viene de un campo donde se escribe? */
 export function isTyping(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  return target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
+  if (typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) return false;
+  return isTextEntry(target.tagName, target.getAttribute('type') ?? '', target.isContentEditable);
 }
 
 export const platform = (): string => (/Mac/i.test(navigator.userAgent) ? 'darwin' : 'other');

@@ -6,7 +6,7 @@ import type { NodeId, Origin } from '../src/model/graph.js';
 import { post } from './api.js';
 import { h, isTyping, preserveFocus } from './dom.js';
 import { breadcrumb, search, type ViewEdge, type ViewNode } from './view.js';
-import { branchText, liveText, topbarModel } from './topbarModel.js';
+import { branchText, liveStatus, topbarModel } from './topbarModel.js';
 
 export interface TopbarActions {
   /** Abre los ancestros y selecciona. */
@@ -19,6 +19,8 @@ export interface Topbar {
   setGraph(g: { nodes: ViewNode[]; edges: ViewEdge[] }): void;
   setSelected(id: NodeId | null): void;
   setConnected(open: boolean): void;
+  /** La última foto falló: el mapa no está al día aunque el socket siga abierto. */
+  setPaused(paused: boolean): void;
   showBranch(from: string | null, to: string | null): void;
   /** Orígenes marcados (siempre incluye producción). */
   origins(): Set<Origin>;
@@ -33,6 +35,7 @@ export function createTopbar(host: HTMLElement, actions: TopbarActions): Topbar 
   let graph: { nodes: ViewNode[]; edges: ViewEdge[] } = { nodes: [], edges: [] };
   let selected: NodeId | null = null;
   let connected = false;
+  let paused = false;
 
   // --- fila 1 ---------------------------------------------------------------------------------
   const brand = h('span', { class: 'vc-brand' }, 'VIBECHECKER');
@@ -176,7 +179,9 @@ export function createTopbar(host: HTMLElement, actions: TopbarActions): Topbar 
 
   // --- acciones -------------------------------------------------------------------------------
   const resetBaseline = async (btn: HTMLButtonElement, status: HTMLElement): Promise<boolean> => {
-    btn.disabled = true;
+    // aria-disabled y no `disabled`: un botón desactivado con foco lo manda a <body>
+    if (btn.getAttribute('aria-disabled') === 'true') return false;
+    btn.setAttribute('aria-disabled', 'true');
     status.textContent = '';
     try {
       await post('/api/baseline/reset');
@@ -185,12 +190,18 @@ export function createTopbar(host: HTMLElement, actions: TopbarActions): Topbar 
       status.textContent = `No se pudo reiniciar la línea base: ${errorText(e)}`;
       return false;
     } finally {
-      btn.disabled = false;
+      btn.setAttribute('aria-disabled', 'false');
     }
   };
+  let resetDone: ReturnType<typeof setTimeout> | undefined;
   resetBtn.addEventListener('click', () => {
     void resetBaseline(resetBtn, resetStatus).then((ok) => {
-      if (ok) resetStatus.textContent = 'Línea base reiniciada';
+      if (!ok) return;
+      resetStatus.textContent = 'Línea base reiniciada';
+      if (resetDone !== undefined) clearTimeout(resetDone);
+      resetDone = setTimeout(() => {
+        if (resetStatus.textContent === 'Línea base reiniciada') resetStatus.textContent = '';
+      }, 4000);
     });
   });
   const hideBanner = (): void => {
@@ -211,9 +222,11 @@ export function createTopbar(host: HTMLElement, actions: TopbarActions): Topbar 
     const m = topbarModel(snapshot, graph);
     pctText.replaceChildren(h('strong', {}, `${m.percent} %`), m.confirmedText.slice(`${m.percent} %`.length));
     pctFill.style.width = `${m.percent}%`;
-    liveGlyph.textContent = connected ? '●' : '◌';
-    liveGlyph.className = connected ? 'glyph h-ok' : 'glyph h-nodata nodata';
-    liveLabel.textContent = liveText(m.changes, connected);
+    const st = liveStatus(m.changes, { connected, paused });
+    liveGlyph.textContent = st.glyph;
+    liveGlyph.className = st.live ? 'glyph h-ok' : 'glyph h-nodata nodata';
+    liveLabel.textContent = st.text;
+    live.classList.toggle('vc-muted', !st.live);
     if (m.exact) {
       exact.hidden = false;
       exactGlyph.textContent = m.exact.glyph;
@@ -236,6 +249,10 @@ export function createTopbar(host: HTMLElement, actions: TopbarActions): Topbar 
     setSelected(id) {
       selected = id;
       renderCrumbs();
+    },
+    setPaused(p) {
+      paused = p;
+      renderStatus();
     },
     setConnected(open) {
       connected = open;

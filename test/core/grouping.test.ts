@@ -87,3 +87,31 @@ describe('assignFolderToLayer', () => {
     expect(() => assignFolderToLayer(cfg, 'Utils', 'nope')).toThrow();
   });
 });
+
+describe('placeFile: el glob de capa más específico gana', () => {
+  const withPaths = (paths: Record<string, string[]>) => ({
+    ...cfg,
+    layers: cfg.layers.map((l) => (paths[l.id] ? { ...l, paths: paths[l.id]!, confirmed: true } : l)),
+  });
+  it('carpeta anidada asignada a domain dentro de una carpeta padre presentation', () => {
+    const c = withPaths({ presentation: ['Sources/App/Presentation/**'], domain: ['Sources/App/Presentation/Checkout/**'] });
+    expect(placeFile('Sources/App/Presentation/Checkout/CheckoutRules.swift', '', c).layer).toBe('domain');
+    expect(placeFile('Sources/App/Presentation/Checkout/Deep/X.swift', '', c).layer).toBe('domain');
+    expect(placeFile('Sources/App/Presentation/Home/HomeView.swift', '', c).layer).toBe('presentation');
+  });
+  it('sin importar el orden de la config', () => {
+    const c = withPaths({ domain: ['Sources/App/**'], data: ['Sources/App/Data/Remote/**'] });
+    expect(placeFile('Sources/App/Data/Remote/Api.swift', '', c).layer).toBe('data');
+    expect(placeFile('Sources/App/Other/Y.swift', '', c).layer).toBe('domain');
+  });
+  it('empate: manda el orden de la config', () => {
+    const c = withPaths({ presentation: ['Sources/App/**'], domain: ['Sources/App/**'] });
+    expect(placeFile('Sources/App/Z.swift', '', c).layer).toBe('presentation');
+  });
+  it('tras assignFolderToLayer la carpeta anidada cambia de capa', () => {
+    let c = assignFolderToLayer(cfg, 'Sources/App/Presentation', 'presentation');
+    c = assignFolderToLayer(c, 'Sources/App/Presentation/Checkout', 'domain');
+    expect(placeFile('Sources/App/Presentation/Checkout/A.swift', '', c).layer).toBe('domain');
+    expect(placeFile('Sources/App/Presentation/B.swift', '', c).layer).toBe('presentation');
+  });
+});

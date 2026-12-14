@@ -5,7 +5,7 @@ import { functionStats } from './complexity.js';
 import { debugRanges } from './debugRegions.js';
 import { extractDecls } from './declarations.js';
 import { extractRefs } from './references.js';
-import { resolve } from './resolve.js';
+import { resolve, resolveSteps } from './resolve.js';
 
 /** Archivos más grandes (en bytes UTF-8) se omiten sin parsear: `skipped: 'too-large'`. */
 export const MAX_FILE_BYTES = 1_000_000;
@@ -74,6 +74,7 @@ export const swiftFast: FastAnalyzer = {
   },
 
   resolve,
+  resolveSteps,
 };
 
 /** Carga la gramática (una vez) y devuelve el adaptador listo para usar. */

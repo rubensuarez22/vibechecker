@@ -1,6 +1,7 @@
 import type {
   GraphEdge, GraphNode, NodeKind, Origin, SourceRange, SymbolKind, UnresolvedCall,
 } from '../model/graph.js';
+import type { Steps } from '../model/steps.js';
 
 export interface RawDecl {
   qualified: string;
@@ -54,6 +55,11 @@ export interface FastAnalyzer {
     all: ReadonlyMap<string, FileFacts>,
     ctx: ResolveContext,
   ): { nodes: GraphNode[]; edges: GraphEdge[]; unresolved: UnresolvedCall[] };
+  /** `resolve` por pasos (cede cada tanto); misma salida. Opcional. */
+  resolveSteps?(
+    all: ReadonlyMap<string, FileFacts>,
+    ctx: ResolveContext,
+  ): Steps<{ nodes: GraphNode[]; edges: GraphEdge[]; unresolved: UnresolvedCall[] }>;
 }
 
 export interface ExactStatus { available: boolean; reason?: string; indexedFiles: number; staleFiles: number }

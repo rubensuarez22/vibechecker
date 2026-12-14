@@ -1,4 +1,5 @@
 import type { Graph, GraphEdge, NodeId, UnresolvedCall } from '../model/graph.js';
+import { every, runSteps, type Steps } from '../model/steps.js';
 import type { VibeConfig } from './config.js';
 
 export interface Violation {
@@ -56,8 +57,15 @@ function violates(config: VibeConfig, fromLayer: string, toLayer: string): boole
  * edges. Unresolved calls (see the loop below) also count. Sorted by edgeId.
  */
 export function layerViolations(graph: Graph, config: VibeConfig): Violation[] {
+  return runSteps(layerViolationsSteps(graph, config));
+}
+
+/** `layerViolations` por pasos (cede cada tanto); misma salida. */
+export function* layerViolationsSteps(graph: Graph, config: VibeConfig): Steps<Violation[]> {
+  const due = every(256);
   const out: Violation[] = [];
   for (const e of graph.edges.values()) {
+    if (due()) yield;
     const fromLayer = graph.nodes.get(e.from)?.layer;
     const toLayer = graph.nodes.get(e.to)?.layer;
     if (!fromLayer || !toLayer) continue;
@@ -74,6 +82,7 @@ export function layerViolations(graph: Graph, config: VibeConfig): Violation[] {
   // Llamadas sin resolver: violación segura solo si TODAS sus candidatas tienen capa y la violan.
   // toLayer = la primera capa de `candidateLayers` (la única si todas comparten capa).
   for (const u of graph.unresolved ?? []) {
+    if (due()) yield;
     const fromLayer = graph.nodes.get(u.from)?.layer;
     const toLayer = u.candidateLayers[0];
     if (!fromLayer || toLayer === undefined || (u.unlayeredCandidates ?? 0) > 0) continue;

@@ -1,4 +1,5 @@
 import type { Graph, NodeId } from '../model/graph.js';
+import { every, runSteps, type Steps } from '../model/steps.js';
 import { makeTypeOf } from './rules.js';
 
 /**
@@ -7,9 +8,16 @@ import { makeTypeOf } from './rules.js';
  * For ambiguous edges only `to` is used (not every candidate) — a cycle is never invented from a guess.
  */
 export function findCycles(graph: Graph): NodeId[][] {
+  return runSteps(findCyclesSteps(graph));
+}
+
+/** `findCycles` por pasos (cede cada tanto); misma salida. */
+export function* findCyclesSteps(graph: Graph): Steps<NodeId[][]> {
+  const due = every(256);
   const typeOf = makeTypeOf(graph);
   const adj = new Map<NodeId, Set<NodeId>>();
   for (const e of graph.edges.values()) {
+    if (due()) yield;
     if (e.kind === 'implements' || e.kind === 'inherits') continue;
     const a = typeOf(e.from);
     const b = typeOf(e.to);
@@ -21,7 +29,10 @@ export function findCycles(graph: Graph): NodeId[][] {
   }
   const nodes = [...adj.keys()].sort();
   const neighbors = new Map<NodeId, NodeId[]>();
-  for (const n of nodes) neighbors.set(n, [...(adj.get(n) ?? [])].sort());
+  for (const n of nodes) {
+    if (due()) yield;
+    neighbors.set(n, [...(adj.get(n) ?? [])].sort());
+  }
 
   const index = new Map<NodeId, number>();
   const low = new Map<NodeId, number>();
@@ -38,6 +49,7 @@ export function findCycles(graph: Graph): NodeId[][] {
     stack.push(root);
     onStack.add(root);
     while (work.length) {
+      if (due()) yield;
       const frame = work[work.length - 1]!;
       const ns = neighbors.get(frame.v)!;
       if (frame.i < ns.length) {

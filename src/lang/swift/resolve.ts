@@ -3,6 +3,7 @@ import type {
   EdgeKind, GraphEdge, GraphNode, NodeId, Origin, SourceRange, SymbolKind, UnresolvedCall,
 } from '../../model/graph.js';
 import { edgeId, groupId, nodeId } from '../../model/ids.js';
+import { every, runSteps, type Steps } from '../../model/steps.js';
 import { TRAILING_LABEL } from './references.js';
 
 interface TypeInfo { id: NodeId; qualified: string; symbolKind: SymbolKind }
@@ -35,10 +36,15 @@ export const DEFAULT_MAX_AMBIGUOUS_CANDIDATES = 5;
  * Hechos de todos los archivos -> nodos (grupos, tipos, funciones, propiedades) y aristas
  * con confianza. Solo se enlazan símbolos del proyecto; lo externo se ignora.
  */
-export function resolve(
-  all: ReadonlyMap<string, FileFacts>,
-  ctx: ResolveContext,
-): { nodes: GraphNode[]; edges: GraphEdge[]; unresolved: UnresolvedCall[] } {
+export function resolve(all: ReadonlyMap<string, FileFacts>, ctx: ResolveContext): ResolveResult {
+  return runSteps(resolveSteps(all, ctx));
+}
+
+export type ResolveResult = { nodes: GraphNode[]; edges: GraphEdge[]; unresolved: UnresolvedCall[] };
+
+/** `resolve` por pasos: cede cada tanto para que la sesión no bloquee el bucle de eventos. */
+export function* resolveSteps(all: ReadonlyMap<string, FileFacts>, ctx: ResolveContext): Steps<ResolveResult> {
+  const due = every(64);
   const maxCands = ctx.maxAmbiguousCandidates ?? DEFAULT_MAX_AMBIGUOUS_CANDIDATES;
   const files = [...all.keys()].sort();
   const nodes = new Map<NodeId, GraphNode>();
@@ -47,6 +53,7 @@ export function resolve(
   interface FileInfo { file: string; facts: FileFacts; root: string; groups: string[]; layer: string | null; layerGuessed: boolean; origin: Origin }
   const info = new Map<string, FileInfo>();
   for (const f of files) {
+    if (due()) yield;
     const facts = all.get(f)!;
     if (facts.skipped) continue;
     const p = ctx.place(f);
@@ -92,6 +99,7 @@ export function resolve(
   const inherits = new Map<NodeId, string[]>(); // nombres de supertipos (tipo + sus extensiones)
   const typeDecls: [string, RawDecl][] = [];
   for (const [f, fi] of info) {
+    if (due()) yield;
     for (const d of fi.facts.decls) {
       if (d.kind !== 'type' || d.symbolKind === 'extension') continue;
       const id = nodeId(f, d.qualified);
@@ -144,6 +152,7 @@ export function resolve(
 
   // ---- pasada 2: padres de los tipos, extensiones y miembros
   for (const [f, d] of typeDecls) {
+    if (due()) yield;
     const fi = info.get(f)!;
     const id = nodeId(f, d.qualified);
     let owner = d.parentQualified === null ? null : extended(f, d.parentQualified);
@@ -159,6 +168,7 @@ export function resolve(
   const freeFns = new Map<string, Fn[]>();
   const extFrom = new Map<string, NodeId>(); // `${file}\0${qualified}` de una extensión -> tipo extendido
   for (const [f, fi] of info) {
+    if (due()) yield;
     for (const d of fi.facts.decls) {
       if (d.kind === 'type') {
         if (d.symbolKind !== 'extension') { ownerOf.set(nodeId(f, d.qualified), nodeId(f, d.qualified)); continue; }
@@ -336,6 +346,7 @@ export function resolve(
   };
 
   for (const [f, fi] of info) {
+    if (due()) yield;
     // herencia y conformances declaradas en este archivo (tipos y extensiones)
     for (const d of fi.facts.decls) {
       if (d.kind !== 'type' || d.inherits.length === 0) continue;
@@ -349,6 +360,7 @@ export function resolve(
       }
     }
     for (const r of fi.facts.refs) {
+      if (due()) yield;
       const own = nodeId(f, r.fromQualified);
       const from = nodes.has(own) ? own : extFrom.get(`${f}\0${r.fromQualified}`);
       if (from !== undefined) resolveRef(from, r, f);
@@ -357,12 +369,14 @@ export function resolve(
 
   // creates subsume a uses en el mismo (from, to)
   for (const [id, e] of edges) {
+    if (due()) yield;
     if (e.kind === 'uses' && edges.has(edgeId(e.from, e.to, 'creates'))) edges.delete(id);
   }
 
   // ---- origen de los grupos: production si algún descendiente lo es; si no, el más común
   const counts = new Map<NodeId, Map<Origin, number>>();
   for (const n of nodes.values()) {
+    if (due()) yield;
     if (n.kind === 'group') continue;
     for (const p of ancestorsOf(n.id)) {
       if (nodes.get(p)?.kind !== 'group') continue;
@@ -395,7 +409,11 @@ export function resolve(
     for (let i = chain.length - 1; i >= 0; i--) depth.set(chain[i]!, d++);
     return depth.get(id)!;
   };
-  const ordered = [...nodes.values()].map((n, i) => ({ n, i, d: depthOf(n.id) }));
+  const ordered: { n: GraphNode; i: number; d: number }[] = [];
+  for (const n of nodes.values()) {
+    if (due()) yield;
+    ordered.push({ n, i: ordered.length, d: depthOf(n.id) });
+  }
   ordered.sort((a, b) => a.d - b.d || a.i - b.i);
   return { nodes: ordered.map((x) => x.n), edges: [...edges.values()], unresolved: [...unresolved.values()] };
 }

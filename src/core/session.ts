@@ -12,12 +12,14 @@ import type { Graph, GraphEdge, GraphNode, NodeId, SourceRange, UnresolvedCall }
 import { edgeId } from '../model/ids.js';
 import { assignFolderToLayer, CONFIG_FILE, loadConfig, saveConfig, type VibeConfig } from './config.js';
 import { buildResolveContext } from './context.js';
-import { findCycles } from './cycles.js';
+import { every, runSteps, type Steps } from '../model/steps.js';
+import { runStepsAsync, StaleRun } from './cooperative.js';
+import { findCyclesSteps } from './cycles.js';
 import { applyExact } from './merge.js';
-import { computeMetrics, type NodeMetrics } from './metrics.js';
-import { layerViolations, type Violation } from './rules.js';
+import { computeMetricsSteps, type NodeMetrics } from './metrics.js';
+import { layerViolationsSteps, type Violation } from './rules.js';
 import {
-  diffSnapshots, isEmptyPatch, normalizeSnapshot,
+  diffSnapshotsSteps, isEmptyPatch, normalizeSnapshotSteps,
   type ChangeKind, type ProjectSnapshot, type SnapshotPatch,
 } from './snapshot.js';
 
@@ -54,6 +56,9 @@ interface State {
 }
 
 interface Baseline { nodes: Map<NodeId, GraphNode>; hashes: Map<NodeId, string> }
+
+/** Línea base tomada de un estado: sus nodos y los hashes de sus rangos. */
+const baselineOf = (state: State): Baseline => ({ nodes: new Map(state.graph.nodes), hashes: new Map(state.hashes) });
 
 type BranchEvent = { from: string | null; to: string | null };
 
@@ -126,7 +131,21 @@ export class ProjectSession {
   private branch: string | null = null;
   private state!: State;
   private baseline: Baseline = { nodes: new Map(), hashes: new Map() };
-  private snap!: ProjectSnapshot;
+  private snap: ProjectSnapshot | undefined;
+
+  // Recálculo cooperativo (una corrida a la vez). Cada cambio de entradas sube `version`; una
+  // corrida que ve subir `version` en una cesión se descarta y el bucle vuelve a empezar con lo
+  // último. Solo se publica un estado calculado de principio a fin sin cambios de por medio.
+  private version = 0;
+  /** Última versión atendida (publicada, o fallida y reportada a sus esperas). */
+  private settled = 0;
+  /** Hay que recalcular el grafo (no solo la foto: rama o línea base). */
+  private graphDirty = true;
+  /** La próxima corrida toma la línea base de su estado. */
+  private baselinePending = false;
+  private running = false;
+  private runnerDone: Promise<void> = Promise.resolve();
+  private waiters: { want: number; resolve: () => void; reject: (e: unknown) => void }[] = [];
 
   private chain: Promise<void> = Promise.resolve();
   private readonly dirty = new Set<string>();
@@ -175,10 +194,10 @@ export class ProjectSession {
     try {
       await s.enqueue(async () => {
         for (const f of await s.listSwift('')) await s.analyze(f);
-        await s.recompute();
-        s.takeBaseline();
-        s.snap = s.buildSnapshot();
+        s.baselinePending = true;
+        s.bump(true);
       });
+      await s.settle();
       await ready;
     } catch (e) {
       await s.close();
@@ -189,7 +208,7 @@ export class ProjectSession {
   }
 
   snapshot(): ProjectSnapshot {
-    return this.snap;
+    return this.snap!;
   }
 
   onPatch(l: (p: SnapshotPatch) => void): () => void {
@@ -219,9 +238,9 @@ export class ProjectSession {
       this.dirty.clear();
       let changed = false;
       for (const p of paths) changed = (await this.sync(p)) || changed;
-      if (changed) await this.recomputeAndPublish();
+      if (changed) this.bump(true);
     });
-    return this.flushPending;
+    return this.flushPending.then(() => this.settle());
   }
 
   /** Vuelve a leer el índice del compilador (fuera de la cola) y recalcula con él. */
@@ -246,8 +265,9 @@ export class ProjectSession {
           try {
             await this.enqueue(async () => {
               this.loaded = loaded;
-              await this.recomputeAndPublish();
+              this.bump(true);
             });
+            await this.settle();
           } catch (e) {
             // p. ej. resolve tronó: se intenta de nuevo con el siguiente cambio
             console.warn(`vibechecker: no se pudo recalcular con la capa exacta: ${message(e)}`);
@@ -266,9 +286,9 @@ export class ProjectSession {
   resetBaseline(): Promise<void> {
     if (this.closed) return Promise.resolve();
     return this.enqueue(async () => {
-      this.takeBaseline();
-      this.publish();
-    });
+      this.baselinePending = true;
+      this.bump(false);
+    }).then(() => this.settle());
   }
 
   /** Asigna una carpeta a una capa, guarda `.vibechecker.json` y recalcula. */
@@ -282,8 +302,8 @@ export class ProjectSession {
       const next = assignFolderToLayer(this.config, toPosix(folder).replace(/\/+$/, ''), layerId);
       await saveConfig(this.root, next);
       this.config = next;
-      await this.recomputeAndPublish();
-    });
+      this.bump(true);
+    }).then(() => this.settle());
   }
 
   async close(): Promise<void> {
@@ -297,6 +317,8 @@ export class ProjectSession {
     this.listeners.clear();
     this.branchListeners.clear();
     await this.chain;
+    await this.runnerDone;
+    this.releaseWaiters(); // las esperas pendientes terminan con la sesión
     await this.exactRun;
     await this.arming;
     // por si armIndex alcanzó a crear un vigilante mientras se cerraba
@@ -394,11 +416,22 @@ export class ProjectSession {
 
   // ---------------------------------------------------------------- cálculo
 
-  private async recompute(): Promise<void> {
+  /**
+   * Calcula el estado completo desde las entradas actuales, cediendo el bucle de eventos entre
+   * etapas y dentro de ellas. Lanza `StaleRun` en cuanto `stale()` dice que hay algo más nuevo.
+   * No muta la sesión: `dropLoaded` se aplica solo si el estado se publica.
+   */
+  private async computeState(stale: () => boolean): Promise<{ state: State; dropLoaded?: string }> {
+    const run = <T>(g: Steps<T>): Promise<T> => runStepsAsync(g, stale);
+    const check = (): void => { if (stale()) throw new StaleRun(); };
+    const config = this.config;
+    const loaded = this.loaded;
+    const files = new Map(this.files);
     const facts = new Map<string, FileFacts>();
-    for (const [f, e] of this.files) facts.set(f, e.facts);
-    const ctx = buildResolveContext(this.targets, this.config, facts);
-    const r = this.fast.resolve(facts, ctx);
+    for (const [f, e] of files) facts.set(f, e.facts);
+    const ctx = buildResolveContext(this.targets, config, facts);
+    const r = this.fast.resolveSteps ? await run(this.fast.resolveSteps(facts, ctx)) : this.fast.resolve(facts, ctx);
+    check();
     const fastGraph: Graph = {
       nodes: new Map(r.nodes.map((n) => [n.id, n])),
       edges: new Map(r.edges.map((e) => [e.id, e])),
@@ -407,49 +440,55 @@ export class ProjectSession {
 
     let graph = fastGraph;
     let exact: ExactStatus;
+    let dropLoaded: string | undefined;
     if (!this.exactEnabled) exact = { available: false, reason: EXACT_DISABLED, indexedFiles: 0, staleFiles: 0 };
-    else if (this.loaded === undefined) exact = { available: false, reason: EXACT_PENDING, indexedFiles: 0, staleFiles: 0 };
+    else if (loaded === undefined) exact = { available: false, reason: EXACT_PENDING, indexedFiles: 0, staleFiles: 0 };
     else {
       // Cada recálculo vuelve a aplicar el índice con los mtimes actuales: una arista confirmada
       // nunca sobrevive a un cambio del archivo.
       try {
-        const merged = await applyExact(fastGraph, this.loaded, await this.mtimes());
+        const merged = await applyExact(fastGraph, loaded, await this.mtimes(files));
         graph = merged.graph;
         exact = merged.status;
       } catch (e) {
         // Se descartan los hechos exactos: los recálculos siguientes no vuelven a tronar con ellos.
         const reason = `La capa exacta falló: ${message(e)}`;
         console.warn(`vibechecker: ${reason}`);
-        this.loaded = { unavailable: reason };
+        dropLoaded = reason;
         exact = { available: false, reason, indexedFiles: 0, staleFiles: 0 };
       }
+      check();
     }
     graph = {
       nodes: graph.nodes,
-      edges: livingEdges(graph),
+      edges: await run(livingEdgesSteps(graph)),
       unresolved: livingUnresolved(graph),
     };
 
+    const hashes = await run(this.hashesSteps(graph, files));
+    const violations = await run(layerViolationsSteps(graph, config));
+    const cycles = await run(findCyclesSteps(graph));
+    const metrics = Object.fromEntries(await run(computeMetricsSteps(graph, facts, config)));
+    const state: State = { graph, exact, violations, cycles, metrics, hashes };
+    return dropLoaded === undefined ? { state } : { state, dropLoaded };
+  }
+
+  private *hashesSteps(graph: Graph, files: ReadonlyMap<string, FileEntry>): Steps<Map<NodeId, string>> {
+    const due = every(128);
     const hashes = new Map<NodeId, string>();
     for (const n of graph.nodes.values()) {
+      if (due()) yield;
       if (n.kind === 'group' || n.file === undefined || n.range === undefined) continue;
-      const e = this.files.get(n.file);
+      const e = files.get(n.file);
       if (e) hashes.set(n.id, hashRange(e, n.range));
     }
-    this.state = {
-      graph,
-      exact,
-      violations: layerViolations(graph, this.config),
-      cycles: findCycles(graph),
-      metrics: Object.fromEntries(computeMetrics(graph, facts, this.config)),
-      hashes,
-    };
+    return hashes;
   }
 
   /** mtimes actuales de los archivos analizados del proyecto (sin los omitidos). */
-  private async mtimes(): Promise<Map<string, number>> {
+  private async mtimes(files: ReadonlyMap<string, FileEntry>): Promise<Map<string, number>> {
     const out = new Map<string, number>();
-    await Promise.all([...this.files].filter(([, e]) => !e.facts.skipped).map(async ([f]) => {
+    await Promise.all([...files].filter(([, e]) => !e.facts.skipped).map(async ([f]) => {
       try {
         out.set(f, (await stat(join(this.root, f))).mtimeMs);
       } catch { /* borrado justo ahora: queda sin mtime (no fresco) */ }
@@ -457,44 +496,116 @@ export class ProjectSession {
     return out;
   }
 
-  private takeBaseline(): void {
-    this.baseline = {
-      nodes: new Map(this.state.graph.nodes),
-      hashes: new Map(this.state.hashes),
-    };
+  // ---------------------------------------------------------------- corridas
+
+  /** Las entradas cambiaron. `graph`: hace falta recalcular el grafo, no solo la foto. */
+  private bump(graph: boolean): void {
+    this.version++;
+    if (graph) this.graphDirty = true;
   }
 
-  private buildSnapshot(): ProjectSnapshot {
-    const { graph, hashes } = this.state;
+  /** Resuelve cuando se publicó un estado que incluye todo lo cambiado hasta ahora. */
+  private settle(): Promise<void> {
+    if (this.closed || this.settled >= this.version) return Promise.resolve();
+    const want = this.version;
+    const p = new Promise<void>((resolve, reject) => this.waiters.push({ want, resolve, reject }));
+    if (!this.running) {
+      this.running = true;
+      this.runnerDone = (async () => {
+        try {
+          while (!this.closed && this.settled < this.version) await this.runOnce();
+        } finally {
+          this.running = false;
+          if (this.closed) this.releaseWaiters();
+        }
+      })();
+    }
+    return p;
+  }
+
+  private releaseWaiters(): void {
+    for (const w of this.waiters.splice(0)) w.resolve();
+  }
+
+  /** Una corrida: grafo (si hace falta), línea base, foto y patch. Solo publica si nada cambió entretanto. */
+  private async runOnce(): Promise<void> {
+    const target = this.version;
+    const stale = (): boolean => this.closed || this.version !== target;
+    const needGraph = this.graphDirty;
+    const takeBase = this.baselinePending;
+    try {
+      const computed = needGraph ? await this.computeState(stale) : undefined;
+      const state = computed?.state ?? this.state;
+      const baseline = takeBase ? baselineOf(state) : this.baseline;
+      const next = await runStepsAsync(this.buildSnapshotSteps(state, baseline), stale);
+      const prev = this.snap;
+      const patch = prev === undefined ? undefined : await runStepsAsync(diffSnapshotsSteps(prev, next), stale);
+      if (stale()) throw new StaleRun();
+      // ---- publicar (síncrono): estado, foto y patch de la misma versión
+      this.state = state;
+      this.baseline = baseline;
+      if (needGraph) this.graphDirty = false;
+      if (takeBase) this.baselinePending = false;
+      if (computed?.dropLoaded !== undefined) this.loaded = { unavailable: computed.dropLoaded };
+      this.snap = next;
+      this.settled = target;
+      if (prev !== undefined && patch !== undefined && !isEmptyPatch(prev, patch)) this.emit(patch);
+      this.finish(target);
+    } catch (e) {
+      if (e instanceof StaleRun) return; // el bucle vuelve a correr con lo último
+      this.settled = target;
+      this.finish(target, e);
+    }
+  }
+
+  private finish(target: number, error?: unknown): void {
+    const keep: typeof this.waiters = [];
+    for (const w of this.waiters) {
+      if (w.want > target) keep.push(w);
+      else if (error === undefined) w.resolve();
+      else w.reject(error);
+    }
+    this.waiters = keep;
+  }
+
+  private *buildSnapshotSteps(state: State, baseline: Baseline): Steps<ProjectSnapshot> {
+    const due = every(256);
+    const { graph, hashes } = state;
     const sessionChanges: Record<NodeId, ChangeKind> = {};
     for (const [id, h] of hashes) {
-      const base = this.baseline.hashes.get(id);
+      if (due()) yield;
+      const base = baseline.hashes.get(id);
       if (base === undefined) sessionChanges[id] = 'added';
       else if (base !== h) sessionChanges[id] = 'modified';
     }
     const ghosts: GraphNode[] = [];
-    for (const id of this.baseline.hashes.keys()) {
+    for (const id of baseline.hashes.keys()) {
+      if (due()) yield;
       if (graph.nodes.has(id)) continue;
       sessionChanges[id] = 'removed';
-      const old = this.baseline.nodes.get(id)!;
+      const old = baseline.nodes.get(id)!;
       let parent = old.parent;
-      while (parent !== null && !graph.nodes.has(parent)) parent = this.baseline.nodes.get(parent)?.parent ?? null;
+      while (parent !== null && !graph.nodes.has(parent)) parent = baseline.nodes.get(parent)?.parent ?? null;
       ghosts.push({ ...old, parent });
     }
     const skippedFiles = [...this.files.values()]
       .filter((e) => e.facts.skipped)
       .map((e) => ({ file: e.facts.file, reason: e.facts.skipped! }))
       .sort((a, b) => (a.file < b.file ? -1 : 1));
-    return normalizeSnapshot({
+    const nodes = [...graph.nodes.values()];
+    yield;
+    const edges = [...graph.edges.values()];
+    yield;
+    return yield* normalizeSnapshotSteps({
       root: this.root,
-      nodes: [...graph.nodes.values()],
-      edges: [...graph.edges.values()],
+      nodes,
+      edges,
       unresolved: graph.unresolved,
-      metrics: this.state.metrics,
-      violations: this.state.violations,
-      cycles: this.state.cycles,
+      metrics: state.metrics,
+      violations: state.violations,
+      cycles: state.cycles,
       sessionChanges,
-      exact: this.state.exact,
+      exact: state.exact,
       branch: this.branch,
       config: this.config,
       skippedFiles,
@@ -502,18 +613,7 @@ export class ProjectSession {
     });
   }
 
-  private async recomputeAndPublish(): Promise<void> {
-    await this.recompute();
-    this.publish();
-  }
-
-  /** Arma la foto nueva y emite el patch si algo cambió. */
-  private publish(): void {
-    const prev = this.snap;
-    const next = this.buildSnapshot();
-    this.snap = next;
-    const patch = diffSnapshots(prev, next);
-    if (isEmptyPatch(prev, patch)) return;
+  private emit(patch: SnapshotPatch): void {
     for (const l of [...this.listeners]) {
       try {
         l(patch);
@@ -583,8 +683,8 @@ export class ProjectSession {
           console.error('vibechecker: un oyente de rama falló:', e);
         }
       }
-      this.publish();
-    });
+      this.bump(false);
+    }).then(() => this.settle());
   }
 
   /**
@@ -648,9 +748,16 @@ export function livingUnresolved(g: Graph): UnresolvedCall[] {
  * Las listas de candidatas se comparten (y están congeladas): se revisan una vez por lista.
  */
 export function livingEdges(g: Graph): Map<string, GraphEdge> {
+  return runSteps(livingEdgesSteps(g));
+}
+
+/** `livingEdges` por pasos (cede cada tanto); misma salida. */
+export function* livingEdgesSteps(g: Graph): Steps<Map<string, GraphEdge>> {
+  const due = every(256);
   const alive = new Map<readonly NodeId[], NodeId[] | null>(); // null = todas vivas
   const out = new Map<string, GraphEdge>();
   for (const [id, e] of g.edges) {
+    if (due()) yield;
     if (!g.nodes.has(e.from)) continue;
     const cands = e.candidates;
     if (cands === undefined) {

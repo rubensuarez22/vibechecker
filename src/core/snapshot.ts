@@ -2,6 +2,7 @@
 // Sin dependencias de Node: la web usa applyPatch en el navegador.
 import type { ExactStatus } from '../lang/analyzer.js';
 import type { GraphEdge, GraphNode, NodeId, UnresolvedCall } from '../model/graph.js';
+import { every, runSteps, type Steps } from '../model/steps.js';
 import type { VibeConfig } from './config.js';
 import type { NodeMetrics } from './metrics.js';
 import type { Violation } from './rules.js';
@@ -97,14 +98,32 @@ export function sortUnresolved(us: Iterable<UnresolvedCall>): UnresolvedCall[] {
 
 /** Orden canónico: nodos, aristas y fantasmas por id; llamadas sin resolver por `sortUnresolved`. */
 export function normalizeSnapshot(s: ProjectSnapshot): ProjectSnapshot {
-  return { ...s, nodes: byId(s.nodes), edges: byId(s.edges), unresolved: sortUnresolved(s.unresolved), ghosts: byId(s.ghosts) };
+  return runSteps(normalizeSnapshotSteps(s));
 }
 
-function diffById<T extends { id: string }>(a: readonly T[], b: readonly T[]): { upsert: T[]; remove: string[] } {
-  const before = new Map(a.map((x) => [x.id, x]));
+/** `normalizeSnapshot` por pasos: cede entre un orden y otro; misma salida. */
+export function* normalizeSnapshotSteps(s: ProjectSnapshot): Steps<ProjectSnapshot> {
+  const nodes = byId(s.nodes);
+  yield;
+  const edges = byId(s.edges);
+  yield;
+  const unresolved = sortUnresolved(s.unresolved);
+  yield;
+  return { ...s, nodes, edges, unresolved, ghosts: byId(s.ghosts) };
+}
+
+function* diffById<T extends { id: string }>(
+  a: readonly T[], b: readonly T[], due: () => boolean,
+): Steps<{ upsert: T[]; remove: string[] }> {
+  const before = new Map<string, T>();
+  for (const x of a) {
+    if (due()) yield;
+    before.set(x.id, x);
+  }
   const after = new Set<string>();
   const upsert: T[] = [];
   for (const x of b) {
+    if (due()) yield;
     after.add(x.id);
     const old = before.get(x.id);
     if (old === undefined || !same(old, x)) upsert.push(x);
@@ -114,10 +133,17 @@ function diffById<T extends { id: string }>(a: readonly T[], b: readonly T[]): {
 }
 
 export function diffSnapshots(a: ProjectSnapshot, b: ProjectSnapshot): SnapshotPatch {
-  const nodes = diffById(a.nodes, b.nodes);
-  const edges = diffById(a.edges, b.edges);
+  return runSteps(diffSnapshotsSteps(a, b));
+}
+
+/** `diffSnapshots` por pasos (cede cada tanto); misma salida. */
+export function* diffSnapshotsSteps(a: ProjectSnapshot, b: ProjectSnapshot): Steps<SnapshotPatch> {
+  const due = every(256);
+  const nodes = yield* diffById(a.nodes, b.nodes, due);
+  const edges = yield* diffById(a.edges, b.edges, due);
   const metrics: Record<NodeId, NodeMetrics> = {};
   for (const [id, m] of Object.entries(b.metrics)) {
+    if (due()) yield;
     const old = a.metrics[id];
     if (old === undefined || !same(old, m)) metrics[id] = m;
   }

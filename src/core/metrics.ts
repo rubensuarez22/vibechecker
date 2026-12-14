@@ -1,6 +1,7 @@
 import type { FileFacts } from '../lang/analyzer.js';
 import type { Graph, HealthState, NodeId } from '../model/graph.js';
 import type { VibeConfig } from './config.js';
+import { every, runSteps, type Steps } from '../model/steps.js';
 import { makeTypeOf } from './rules.js';
 
 export interface Metric { value: number | null; state: HealthState }
@@ -30,6 +31,16 @@ export function computeMetrics(
   facts: ReadonlyMap<string, FileFacts>,
   config: VibeConfig,
 ): Map<NodeId, NodeMetrics> {
+  return runSteps(computeMetricsSteps(graph, facts, config));
+}
+
+/** `computeMetrics` por pasos (cede cada tanto); misma salida. */
+export function* computeMetricsSteps(
+  graph: Graph,
+  facts: ReadonlyMap<string, FileFacts>,
+  config: VibeConfig,
+): Steps<Map<NodeId, NodeMetrics>> {
+  const due = every(128);
   const typeOf = makeTypeOf(graph);
   const th = config.thresholds;
 
@@ -64,6 +75,7 @@ export function computeMetrics(
   const ownLines = new Map<NodeId, Metric>();
   const ownComplexity = new Map<NodeId, Metric>();
   for (const n of graph.nodes.values()) {
+    if (due()) yield;
     if (n.kind === 'function') {
       const file = n.file ?? n.id.slice(0, Math.max(0, n.id.indexOf('#')));
       const s = statsFor(file, n.id.slice(n.id.indexOf('#') + 1));
@@ -82,6 +94,7 @@ export function computeMetrics(
   const healthOf = (id: NodeId): HealthState => worst([ownLines.get(id)?.state ?? 'no-data', ownComplexity.get(id)?.state ?? 'no-data']);
 
   for (const n of graph.nodes.values()) {
+    if (due()) yield;
     if (n.kind !== 'function') continue;
     const c = functionComplexity(n.id);
     const chain = chainOf(n.id);
@@ -94,11 +107,13 @@ export function computeMetrics(
   }
   // Type complexity metric needs to exist before health of types.
   for (const n of graph.nodes.values()) {
+    if (due()) yield;
     if (n.kind !== 'type') continue;
     const m = maxComplexity.get(n.id);
     ownComplexity.set(n.id, m === undefined ? NO_DATA() : measured(m, th.complexity));
   }
   for (const n of graph.nodes.values()) {
+    if (due()) yield;
     if (n.kind !== 'type' && n.kind !== 'function') continue;
     const h = healthOf(n.id);
     const chain = chainOf(n.id);
@@ -128,6 +143,7 @@ export function computeMetrics(
     s.add(v);
   };
   for (const e of graph.edges.values()) {
+    if (due()) yield;
     const ft = typeOf(e.from);
     const tt = typeOf(e.to);
     if (!ft || !tt || ft === tt) continue;
@@ -139,6 +155,7 @@ export function computeMetrics(
 
   const result = new Map<NodeId, NodeMetrics>();
   for (const n of graph.nodes.values()) {
+    if (due()) yield;
     let lines: Metric = ownLines.get(n.id) ?? NO_DATA();
     let complexity: Metric = ownComplexity.get(n.id) ?? NO_DATA();
     let health: HealthState;

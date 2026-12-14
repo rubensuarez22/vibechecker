@@ -21,6 +21,8 @@ export interface Canvas {
   setOrigins(origins: ReadonlySet<Origin>): void;
   getViewState(): ViewState;
   toggleExpanded(id: NodeId): void;
+  /** Abre los ancestros dados (sin cerrar nada) y selecciona `id` (barra: ruta y buscador). */
+  expandAndSelect(ancestors: readonly NodeId[], id: NodeId): void;
   select(id: NodeId | null): void;
   onSelect(cb: SelectListener): () => void;
   onRender(cb: RenderListener): () => void;
@@ -791,6 +793,17 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
       return { expanded: new Set(state.expanded), origins: new Set(state.origins), selected: state.selected };
     },
     toggleExpanded,
+    expandAndSelect(ancestors, id) {
+      let opened = false;
+      for (const a of ancestors) {
+        if (!state.expanded.has(a)) {
+          state.expanded.add(a);
+          opened = true;
+        }
+      }
+      if (opened) render('view', ancestors[ancestors.length - 1]);
+      select(id, { reveal: true });
+    },
     select: (id) => select(id, { reveal: true }),
     onSelect(cb) {
       selectListeners.add(cb);

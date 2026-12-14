@@ -9,8 +9,11 @@ import './styles.css';
 import { applyPatch, type ProjectSnapshot, type SnapshotPatch } from '../src/core/snapshot.js';
 import type { NodeId } from '../src/model/graph.js';
 import { ApiError, getSnapshot } from './api.js';
-import { createPatchSync, reconnectDelay, RECONNECT_BASE_MS } from './sync.js';
+import { createPatchSync, failureNotice, reconnectDelay, retryDelay, RECONNECT_BASE_MS } from './sync.js';
 import { createCanvas, type Canvas } from './canvas.js';
+import { createTopbar } from './topbar.js';
+import { createInspector } from './inspector.js';
+import { breadcrumb } from './view.js';
 
 type ServerMessage =
   | { type: 'patch'; patch: SnapshotPatch }
@@ -76,6 +79,26 @@ const errorText = (e: unknown): string => (e instanceof Error ? e.message : Stri
 function start(): void {
   let canvas: Canvas | null = null;
   let snapshot: ProjectSnapshot | null = null;
+  // barra e inspector se montan antes que el lienzo, para que mida su tamaño final
+  const topbar = createTopbar(document.getElementById('vc-topbar')!, {
+    choose(id) {
+      if (!canvas || !snapshot) return;
+      const ancestors = breadcrumb(snapshot, id).slice(0, -1).map((c) => c.id);
+      canvas.expandAndSelect(ancestors, id);
+      document.getElementById('vc-canvas')?.focus({ preventScroll: true });
+    },
+    setOrigins(origins) {
+      canvas?.setOrigins(origins);
+    },
+  });
+  const inspector = createInspector(document.getElementById('vc-inspector')!);
+  window.addEventListener('vc:branch-changed', (ev) => {
+    const { from, to } = (ev as VcEvents['vc:branch-changed']).detail;
+    topbar.showBranch(from, to);
+  });
+  window.addEventListener('vc:connection', (ev) => {
+    topbar.setConnected((ev as VcEvents['vc:connection']).detail.state === 'open');
+  });
   // el WebSocket se abre antes de pedir la foto: lo que llegue mientras tanto se encola (web/sync.ts)
   const sync = createPatchSync<ProjectSnapshot, SnapshotPatch>((s, p) => applyPatch(s, p));
   let fetching: Promise<void> | null = null;
@@ -84,24 +107,58 @@ function start(): void {
   const show = (next: ProjectSnapshot, changed: Set<NodeId>): void => {
     snapshot = next;
     if (canvas === null) {
-      canvas = createCanvas(document.getElementById('vc-canvas')!, next);
+      const host = document.getElementById('vc-canvas')!;
+      host.replaceChildren(); // quita un mensaje de error anterior
+      canvas = createCanvas(host, next);
+      canvas.setOrigins(topbar.origins());
+      canvas.onRender((g) => {
+        topbar.setGraph(g);
+        inspector.setGraph(g);
+      });
+      canvas.onSelect((sel) => {
+        topbar.setSelected(sel?.kind === 'node' ? sel.node.id : null);
+        inspector.setSelection(sel);
+      });
       (window as unknown as { vibechecker?: { canvas: Canvas; snapshot: () => ProjectSnapshot | null } }).vibechecker = {
         canvas,
         snapshot: () => snapshot,
       };
     } else canvas.update(next, changed);
+    topbar.setSnapshot(next);
+    inspector.setSnapshot(next);
     emit('vc:snapshot', { snapshot: next });
+  };
+
+  // Reintento de la foto mientras el socket sigue abierto (si no, la cola crecería para siempre).
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let retryAttempt = 0;
+  const scheduleRetry = (): number => {
+    const ms = retryDelay(retryAttempt++);
+    if (retryTimer !== undefined) clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      if (sync.pending()) void resync();
+    }, ms);
+    return ms;
   };
 
   /** Pide la foto completa y aplica encima los patches encolados. */
   const resync = (): Promise<void> => {
     const gen = ++generation;
+    if (retryTimer !== undefined) clearTimeout(retryTimer);
+    retryTimer = undefined;
     sync.begin();
     fetching = Promise.all([getSnapshot(), canvas === null ? fontsReady() : Promise.resolve()])
       .then(([s]) => {
         if (gen !== generation) return; // una sincronización más nueva la reemplaza
         const prev = snapshot;
         const next = sync.end(s);
+        if (next === null) {
+          // la cola desbordó durante la descarga: esta foto puede ser vieja, se pide otra
+          void resync();
+          return;
+        }
+        retryAttempt = 0;
         const changed = new Set<NodeId>();
         if (prev) {
           const keys = new Set([...Object.keys(prev.sessionChanges), ...Object.keys(next.sessionChanges)]);
@@ -116,8 +173,8 @@ function start(): void {
         if (canvas === null) {
           if (e instanceof ApiError && e.status === 403) {
             showMessage('Sin acceso: abre la dirección que mostró vibechecker al arrancar (incluye la llave).');
-          } else showMessage(`No se pudo cargar el mapa: ${errorText(e)}`);
-        } else showNotice(`No se pudo actualizar el mapa: ${errorText(e)}. Se reintenta al reconectar.`);
+          } else showMessage(`No se pudo cargar el mapa: ${errorText(e)}. Se reintenta en ${Math.round(scheduleRetry() / 1000)} s.`);
+        } else showNotice(failureNotice(errorText(e), scheduleRetry()));
       })
       .finally(() => {
         if (gen === generation) fetching = null;

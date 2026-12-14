@@ -1,0 +1,288 @@
+// Modelo del inspector (puro, sin DOM): cajetín, salud, violaciones, conexiones, funciones, flechas.
+import type { ProjectSnapshot } from '../src/core/snapshot.js';
+import type { VibeConfig } from '../src/core/config.js';
+import type { NodeMetrics } from '../src/core/metrics.js';
+import type { Confidence, EdgeKind, GraphEdge, GraphNode, HealthState, NodeId, UnresolvedCall } from '../src/model/graph.js';
+import { layerOfFolder } from '../src/model/layers.js';
+import { unresolvedCallKey } from '../src/core/rules.js';
+import { HEALTH_GLYPH, HEALTH_WORD } from './view.js';
+
+export interface HealthLine { label: string; glyph: string; text: string; state: HealthState; value: string; word: string }
+
+export interface InspectorModel {
+  id: NodeId;
+  kind: GraphNode['kind'] | 'lane' | 'ghost' | 'unknown';
+  /** Línea 1 del cajetín (rotulación): `class · presentation (adivinada)`. */
+  kicker: string;
+  title: string;
+  /** símbolo · capa (adivinada) · grupo · cambio */
+  subtitle: string;
+  /** Grupo que lo contiene (línea de contexto del cajetín). */
+  context: string;
+  change: { text: string; changed: boolean };
+  health: HealthLine[];
+  connections: { usedBy: number; uses: number; confirmed: number; probable: number; ambiguous: number };
+  functions: { id: NodeId; label: string }[];
+  violations: string[];
+  /** Llamadas/referencias sin resolver del nodo y sus descendientes (D1). */
+  unresolved: string[];
+  canOpen: boolean;
+  node: GraphNode | null;
+}
+
+const METRIC_NAMES: [keyof Omit<NodeMetrics, 'health'>, string][] = [
+  ['lines', 'Líneas'],
+  ['complexity', 'Complejidad'],
+  ['fanIn', 'Usado por'],
+  ['fanOut', 'Usa'],
+  ['coverage', 'Cobertura'],
+  ['crap', 'CRAP'],
+  ['mutation', 'Mutación'],
+];
+
+const VERB: Record<EdgeKind, string> = {
+  calls: 'llama a', uses: 'usa', creates: 'crea', implements: 'implementa', inherits: 'hereda de',
+};
+const CONF_WORD: Record<Confidence, string> = { confirmed: 'confirmada', probable: 'probable', ambiguous: 'ambigua' };
+
+const CHANGE_TEXT = { added: 'agregado en la sesión', modified: 'modificado en la sesión', removed: 'eliminado en la sesión' } as const;
+
+function nodesById(s: ProjectSnapshot): Map<NodeId, GraphNode> {
+  return new Map(s.nodes.map((n) => [n.id, n]));
+}
+
+/** `Cache.load()` para miembros; el nombre a secas para tipos y grupos. */
+function displayName(byId: Map<NodeId, GraphNode>, id: NodeId): string {
+  const n = byId.get(id);
+  if (!n) return id.slice(id.indexOf('#') + 1) || id;
+  if (n.kind === 'function' || n.kind === 'property') {
+    const p = n.parent === null ? undefined : byId.get(n.parent);
+    if (p?.kind === 'type') return `${p.name}.${n.name}`;
+  }
+  return n.name;
+}
+
+function typeName(byId: Map<NodeId, GraphNode>, id: NodeId): string {
+  let cur = byId.get(id);
+  const seen = new Set<NodeId>();
+  while (cur && cur.kind !== 'type' && cur.kind !== 'group' && cur.parent !== null && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    cur = byId.get(cur.parent);
+  }
+  return cur?.name ?? id;
+}
+
+/** `run(x:)` para llamadas (`*` = closure final); el nombre para las demás referencias. */
+export function unresolvedName(u: UnresolvedCall): string {
+  if (u.kind !== 'calls') return u.name;
+  return `${u.name}(${(u.labels ?? []).map((l) => (l === '*' ? '{…}' : `${l}:`)).join('')})`;
+}
+
+/** `run(x:) — llamada sin resolver, 6 candidatos (línea 15)`. */
+export function unresolvedText(u: UnresolvedCall): string {
+  const word = u.kind === 'calls' ? 'llamada' : 'referencia';
+  const wait = u.awaitingConfirmation ? ' · ⧖ esperando confirmación' : '';
+  return `${unresolvedName(u)} — ${word} sin resolver, ${u.candidateCount} candidatos (línea ${u.evidence.line})${wait}`;
+}
+
+/** El nodo y todos sus descendientes reales. */
+function subtree(s: ProjectSnapshot, id: NodeId): Set<NodeId> {
+  const kids = new Map<NodeId, NodeId[]>();
+  for (const n of s.nodes) {
+    if (n.parent === null) continue;
+    let c = kids.get(n.parent);
+    if (!c) kids.set(n.parent, (c = []));
+    c.push(n.id);
+  }
+  const out = new Set<NodeId>([id]);
+  const stack = [id];
+  while (stack.length) for (const c of kids.get(stack.pop()!) ?? []) if (!out.has(c)) out.add(c), stack.push(c);
+  return out;
+}
+
+function groupOf(byId: Map<NodeId, GraphNode>, n: GraphNode): GraphNode | undefined {
+  let cur = n.parent === null ? undefined : byId.get(n.parent);
+  while (cur && cur.kind !== 'group') cur = cur.parent === null ? undefined : byId.get(cur.parent);
+  return cur;
+}
+
+const layerNameOf = (s: ProjectSnapshot, id: string): string => s.config.layers.find((l) => l.id === id)?.name ?? id;
+
+function healthLines(m: NodeMetrics | undefined): HealthLine[] {
+  if (!m) return [];
+  return METRIC_NAMES.map(([key, label]) => {
+    const metric = m[key];
+    const value = metric.value === null ? '—' : String(metric.value);
+    const glyph = HEALTH_GLYPH[metric.state];
+    const word = HEALTH_WORD[metric.state];
+    return { label, glyph, state: metric.state, value, word, text: `${glyph} ${label} ${value} · ${word}` };
+  });
+}
+
+function emptyModel(id: NodeId, title: string, kind: InspectorModel['kind']): InspectorModel {
+  return {
+    id, kind, kicker: '', title, subtitle: '', context: '', change: { text: '', changed: false }, health: [],
+    connections: { usedBy: 0, uses: 0, confirmed: 0, probable: 0, ambiguous: 0 },
+    functions: [], violations: [], unresolved: [], canOpen: false, node: null,
+  };
+}
+
+export function inspectorModel(s: ProjectSnapshot, id: NodeId): InspectorModel {
+  const byId = nodesById(s);
+  const n = byId.get(id);
+  if (!n) {
+    const ghost = s.ghosts.find((g) => g.id === id);
+    if (ghost) {
+      const m = emptyModel(id, ghost.name, 'ghost');
+      m.kicker = `${ghost.symbolKind ?? ghost.kind} · eliminado`;
+      m.change = { text: 'fantasma hasta reiniciar la línea base', changed: true };
+      m.subtitle = `${m.kicker} · ${m.change.text}`;
+      m.node = ghost;
+      return m;
+    }
+    const lane = /^layer:(.+):([^:]+)$/.exec(id);
+    if (lane) {
+      const group = byId.get(lane[1]!);
+      const m = emptyModel(id, layerNameOf(s, lane[2]!), 'lane');
+      m.kicker = 'capa';
+      m.context = group?.name ?? '';
+      m.subtitle = `capa · ${m.context}`;
+      return m;
+    }
+    return emptyModel(id, id, 'unknown');
+  }
+
+  const tree = subtree(s, id);
+  // cajetín
+  const symbol = n.kind === 'group' ? 'grupo' : n.symbolKind ?? n.kind;
+  let layerPart = '';
+  if (n.kind === 'group') {
+    const c = layerChoice(s, id);
+    if (c?.current) layerPart = `${c.current}${c.confirmed ? '' : ' (adivinada)'}`;
+  } else if (n.layer) layerPart = `${n.layer}${n.layerGuessed ? ' (adivinada)' : ''}`;
+  const kicker = layerPart ? `${symbol} · ${layerPart}` : symbol;
+  const context = groupOf(byId, n)?.name ?? '';
+  const ch = s.sessionChanges[id];
+  const change = ch ? { text: CHANGE_TEXT[ch], changed: true } : { text: 'sin cambios en la sesión', changed: false };
+  const subtitle = [kicker, context, change.text].filter((x) => x !== '').join(' · ');
+
+  // conexiones: entrantes desde fuera / salientes hacia fuera; la confianza, de las salientes
+  const connections = { usedBy: 0, uses: 0, confirmed: 0, probable: 0, ambiguous: 0 };
+  const edgeById = new Map<string, GraphEdge>();
+  for (const e of s.edges) {
+    edgeById.set(e.id, e);
+    const fromIn = tree.has(e.from);
+    const toIn = tree.has(e.to);
+    if (fromIn && !toIn) {
+      connections.uses++;
+      connections[e.confidence]++;
+    } else if (!fromIn && toIn) connections.usedBy++;
+  }
+
+  // violaciones (de aristas y de llamadas sin resolver) cuyo origen está en el subárbol
+  const unresolvedByKey = new Map<string, UnresolvedCall>();
+  for (const u of s.unresolved) unresolvedByKey.set(unresolvedCallKey(u), u);
+  const violations: string[] = [];
+  for (const v of s.violations) {
+    const layer = layerNameOf(s, v.toLayer);
+    if (v.unresolved !== undefined) {
+      const u = unresolvedByKey.get(v.unresolved);
+      if (!u || !tree.has(u.from)) continue;
+      violations.push(`${VERB[u.kind]} ${unresolvedName(u)} — sin resolver, ${u.candidateCount} candidatos · ${layer}`);
+      continue;
+    }
+    const e = edgeById.get(v.edgeId);
+    if (!e || !tree.has(e.from)) continue;
+    const amb = e.confidence === 'ambiguous' ? ` (ambigua, ${e.candidates?.length ?? 0} candidatos)` : '';
+    violations.push(`${VERB[e.kind]} ${displayName(byId, e.to)}${amb} · ${layer}`);
+  }
+
+  const unresolved = s.unresolved.filter((u) => tree.has(u.from)).map(unresolvedText);
+
+  const functions = s.nodes
+    .filter((c) => c.parent === id && c.kind === 'function')
+    .map((c) => ({ id: c.id, label: c.name }))
+    .sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0));
+
+  return {
+    id,
+    kind: n.kind,
+    kicker,
+    title: n.name,
+    subtitle,
+    context,
+    change,
+    health: healthLines(s.metrics[id]),
+    connections,
+    functions,
+    violations,
+    unresolved,
+    canOpen: n.kind !== 'group' && n.file !== undefined,
+    node: n,
+  };
+}
+
+export interface EdgeRow { id: string; text: string; confidence: Confidence; candidates: string[]; violation?: string; awaiting: boolean }
+export interface EdgeInspectorModel { title: string; rows: EdgeRow[] }
+
+/** Flecha seleccionada (posiblemente agregada): una fila por arista real, con sus candidatas. */
+export function edgeInspectorModel(
+  s: ProjectSnapshot,
+  edgeIds: readonly string[],
+  labels?: { from: string; to: string },
+): EdgeInspectorModel {
+  const byId = nodesById(s);
+  const edges = new Map(s.edges.map((e) => [e.id, e]));
+  const viol = new Map(s.violations.filter((v) => v.unresolved === undefined).map((v) => [v.edgeId, v]));
+  const rows: EdgeRow[] = [];
+  for (const eid of edgeIds) {
+    const e = edges.get(eid);
+    if (!e) continue;
+    const from = byId.get(e.from)?.name ?? e.from;
+    const row: EdgeRow = {
+      id: e.id,
+      text: `${from} ${VERB[e.kind]} ${displayName(byId, e.to)} · ${CONF_WORD[e.confidence]} (línea ${e.evidence.line})`,
+      confidence: e.confidence,
+      candidates: e.confidence === 'ambiguous' ? (e.candidates ?? []).map((c) => displayName(byId, c)) : [],
+      awaiting: e.awaitingConfirmation === true,
+    };
+    const v = viol.get(e.id);
+    if (v) row.violation = `rompe capas: ${layerNameOf(s, v.fromLayer)} → ${layerNameOf(s, v.toLayer)}`;
+    rows.push(row);
+  }
+  const first = edges.get(edgeIds[0] ?? '');
+  const title = labels
+    ? `${labels.from} → ${labels.to}`
+    : first ? `${typeName(byId, first.from)} → ${typeName(byId, first.to)}` : 'Flecha';
+  return { title, rows };
+}
+
+/**
+ * Texto del botón del editor, espejo de `editorCommand` (src/server/openInEditor.ts):
+ * `config.editor` manda; si no, Swift en darwin → xed (Xcode); si no → code.
+ */
+export function editorLabel(node: GraphNode, config: Pick<VibeConfig, 'editor'>, platform: string): string {
+  const line = node.nameLine ?? node.range?.startLine ?? 1;
+  const editor = config.editor ?? (platform === 'darwin' && (node.file ?? '').endsWith('.swift') ? 'xed' : 'code');
+  return editor === 'xed' ? `Abrir en Xcode (línea ${line})` : `Abrir en el editor (línea ${line})`;
+}
+
+export interface LayerChoice {
+  /** Carpeta relativa a la raíz, como la espera POST /api/layers (`assignFolderToLayer`). */
+  folder: string;
+  current: string | null;
+  confirmed: boolean;
+  options: { id: string; name: string }[];
+}
+
+/** Selector «Esta carpeta es la capa…» de un grupo; null si no es un grupo. */
+export function layerChoice(s: ProjectSnapshot, id: NodeId): LayerChoice | null {
+  const n = s.nodes.find((x) => x.id === id);
+  if (!n || n.kind !== 'group' || !id.startsWith('group:')) return null;
+  const folder = id.slice('group:'.length);
+  const options = s.config.layers.map((l) => ({ id: l.id, name: l.name }));
+  const set = s.config.layers.find((l) => l.paths.includes(`${folder}/**`) || l.paths.includes(folder));
+  if (set) return { folder, current: set.id, confirmed: set.confirmed, options };
+  const guess = layerOfFolder(folder.split('/').pop() ?? '');
+  return { folder, current: guess !== null && options.some((o) => o.id === guess) ? guess : null, confirmed: false, options };
+}

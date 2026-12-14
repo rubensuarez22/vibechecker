@@ -8,30 +8,45 @@ export interface PatchSync<S, P> {
   begin(): void;
   /** Llegó un patch: devuelve la foto nueva, o null si quedó en cola. */
   push(p: P): S | null;
-  /** Llegó la foto: aplica la cola y devuelve la foto al día. */
-  end(snapshot: S): S;
+  /**
+   * Llegó la foto: aplica la cola y devuelve la foto al día. Null si la cola desbordó mientras tanto:
+   * esa foto puede ser anterior a lo descartado, hay que pedir otra (`begin` de nuevo).
+   */
+  end(snapshot: S): S | null;
   /** Falló la foto: la cola se conserva para el siguiente intento. */
   fail(): void;
+  /** Hay una sincronización sin terminar: quien llama debe reintentar. */
+  pending(): boolean;
 }
 
-export function createPatchSync<S, P>(apply: (s: S, p: P) => S): PatchSync<S, P> {
+export const MAX_QUEUE = 1000;
+
+export function createPatchSync<S, P>(apply: (s: S, p: P) => S, opts: { maxQueue?: number } = {}): PatchSync<S, P> {
+  const maxQueue = opts.maxQueue ?? MAX_QUEUE;
   let current: S | null = null;
   let syncing = false;
+  let overflowed = false;
   let queue: P[] = [];
   return {
     begin() {
       syncing = true;
+      overflowed = false;
       queue = [];
     },
     push(p) {
       if (syncing || current === null) {
-        queue.push(p);
+        if (queue.length >= maxQueue) {
+          // cola acotada: se descarta y se fuerza una foto completa nueva
+          queue = [];
+          overflowed = true;
+        } else queue.push(p);
         return null;
       }
       current = apply(current, p);
       return current;
     },
     end(snapshot) {
+      if (overflowed) return null;
       let s = snapshot;
       for (const p of queue) s = apply(s, p);
       queue = [];
@@ -42,7 +57,23 @@ export function createPatchSync<S, P>(apply: (s: S, p: P) => S): PatchSync<S, P>
     fail() {
       /* sigue encolando: syncing queda en true */
     },
+    pending() {
+      return syncing;
+    },
   };
+}
+
+export const RETRY_BASE_MS = 1000;
+export const RETRY_MAX_MS = 30_000;
+
+/** Espera antes del intento `attempt` (0, 1, …) de volver a pedir la foto con el socket abierto. */
+export function retryDelay(attempt: number): number {
+  return Math.min(RETRY_BASE_MS * 2 ** attempt, RETRY_MAX_MS);
+}
+
+/** Aviso al fallar la foto: qué pasó y cuándo se reintenta. */
+export function failureNotice(error: string, delayMs: number): string {
+  return `No se pudo actualizar el mapa: ${error}. Se reintenta en ${Math.round(delayMs / 1000)} s.`;
 }
 
 export const RECONNECT_BASE_MS = 500;

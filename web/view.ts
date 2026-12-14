@@ -391,3 +391,45 @@ export function healthSummary(n: ViewNode): { state: HealthState; glyph: string;
     .filter((h) => (n.healthCounts[h] ?? 0) > 0)
     .map((h) => ({ state: h, glyph: HEALTH_GLYPH[h], count: n.healthCounts[h]! }));
 }
+
+/** Ruta de la raíz al nodo (padres reales; los fantasmas también). Vacía si no hay nodo. */
+export function breadcrumb(s: ProjectSnapshot, id: NodeId | null): { id: NodeId; label: string }[] {
+  if (id === null) return [];
+  const byId = new Map<NodeId, GraphNode>(s.nodes.map((n) => [n.id, n]));
+  for (const g of s.ghosts) if (!byId.has(g.id)) byId.set(g.id, g);
+  const out: { id: NodeId; label: string }[] = [];
+  const seen = new Set<NodeId>();
+  let cur = byId.get(id);
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    out.push({ id: cur.id, label: cur.name });
+    cur = cur.parent === null ? undefined : byId.get(cur.parent);
+  }
+  return out.reverse();
+}
+
+export const SEARCH_LIMIT = 20;
+const KIND_RANK: Record<NodeKind, number> = { type: 0, group: 1, function: 2, property: 3 };
+
+/**
+ * Busca por nombre (y por archivo) sin distinguir mayúsculas: primero los nombres que empiezan por la
+ * consulta, luego los que la contienen, luego los de archivo que la contiene. Máximo 20.
+ * `origins` (opcional) limita a los orígenes visibles.
+ */
+export function search(s: ProjectSnapshot, q: string, origins?: ReadonlySet<Origin>): NodeId[] {
+  const query = q.trim().toLowerCase();
+  if (query === '') return [];
+  const hits: { id: NodeId; rank: number; kind: number; len: number }[] = [];
+  for (const n of s.nodes) {
+    if (origins && !origins.has(n.origin)) continue;
+    const name = n.name.toLowerCase();
+    let rank: number;
+    if (name.startsWith(query)) rank = 0;
+    else if (name.includes(query)) rank = 1;
+    else if (n.kind === 'type' && n.file?.toLowerCase().includes(query)) rank = 2;
+    else continue;
+    hits.push({ id: n.id, rank, kind: KIND_RANK[n.kind], len: n.name.length });
+  }
+  hits.sort((a, b) => a.rank - b.rank || a.kind - b.kind || a.len - b.len || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return hits.slice(0, SEARCH_LIMIT).map((h) => h.id);
+}

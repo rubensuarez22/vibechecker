@@ -42,7 +42,7 @@ describe('tope de candidatas ambiguas', () => {
     const r = resolveSources({ ...typesWithRun(6), ...caller('        make().run()') });
     expect(callsFromGo(r.edges)).toEqual([]);
     expect(r.unresolved).toEqual([
-      { from: GO, kind: 'calls', name: 'run', candidateCount: 6, evidence: { file: 'Z.swift', line: 3 } },
+      { from: GO, kind: 'calls', name: 'run', candidateCount: 6, candidateLayers: [], unlayeredCandidates: 6, evidence: { file: 'Z.swift', line: 3 } },
     ]);
   });
 
@@ -58,7 +58,7 @@ describe('tope de candidatas ambiguas', () => {
   it('guarda las etiquetas de la llamada', () => {
     const r = resolveSources({ ...typesWithRun(6, '(x: Int)'), ...caller('        let b = make()\n        b.run(x: 1)') });
     expect(r.unresolved).toEqual([
-      { from: GO, kind: 'calls', name: 'run', labels: ['x'], candidateCount: 6, evidence: { file: 'Z.swift', line: 4 } },
+      { from: GO, kind: 'calls', name: 'run', labels: ['x'], candidateCount: 6, candidateLayers: [], unlayeredCandidates: 6, evidence: { file: 'Z.swift', line: 4 } },
     ]);
   });
 
@@ -72,48 +72,59 @@ describe('tope de candidatas ambiguas', () => {
     const r = resolveSources({ ...many, 'Z.swift': 'struct Caller {\n    let item: Item\n}\n' });
     expect(r.edges.filter((e) => e.from === 'Z.swift#Caller.item')).toEqual([]);
     expect(r.unresolved).toEqual([
-      { from: 'Z.swift#Caller.item', kind: 'uses', name: 'Item', candidateCount: 6, evidence: { file: 'Z.swift', line: 2 } },
+      { from: 'Z.swift#Caller.item', kind: 'uses', name: 'Item', candidateCount: 6, candidateLayers: [], unlayeredCandidates: 6, evidence: { file: 'Z.swift', line: 2 } },
     ]);
   });
 
-  it('una unión por choque de id que pasa del tope deja de ser arista y queda sin resolver', () => {
-    // R1.run() -> [Base.run, R1.run] y R2.run() -> [Base.run, R2.run]: mismo id (mismo primer candidato).
-    const sources = {
-      'A.swift': 'class Base {\n    func run() {}\n}\n',
-      'B.swift': 'class R1: Base {}\n',
-      'C.swift': 'struct R1 {\n    func run() {}\n}\n',
-      'D.swift': 'class R2: Base {}\n',
-      'E.swift': 'struct R2 {\n    func run() {}\n}\n',
-      ...caller('        R1.run()\n        R2.run()'),
-    };
-    const wide = resolveSources(sources, ctx(5));
-    expect(callsFromGo(wide.edges).map((e) => (e as { candidates?: string[] }).candidates)).toEqual([
-      ['A.swift#Base.run()', 'C.swift#R1.run()', 'E.swift#R2.run()'],
-    ]);
-    expect(wide.unresolved).toEqual([]);
+  // R1.run() -> [Base.run, R1.run], R2.run() -> [Base.run, R2.run], Base.run() -> [Base.run]: mismo id.
+  const collide = (body: string) => ({
+    'A.swift': 'class Base {\n    func run() {}\n}\n',
+    'B.swift': 'class R1: Base {}\n',
+    'C.swift': 'struct R1 {\n    func run() {}\n}\n',
+    'D.swift': 'class R2: Base {}\n',
+    'E.swift': 'struct R2 {\n    func run() {}\n}\n',
+    ...caller(body),
+  });
+  const MERGED = ['A.swift#Base.run()', 'C.swift#R1.run()', 'E.swift#R2.run()'];
 
-    const capped = resolveSources(sources, ctx(2));
-    expect(callsFromGo(capped.edges)).toEqual([]);
-    expect(capped.unresolved).toEqual([
-      { from: GO, kind: 'calls', name: 'run', candidateCount: 3, evidence: { file: 'Z.swift', line: 3 } },
-    ]);
+  it('el tope es por referencia: una unión por choque de id que pasa del tope sigue siendo arista ambigua', () => {
+    for (const n of [5, 2]) {
+      const r = resolveSources(collide('        R1.run()\n        R2.run()'), ctx(n));
+      const calls = callsFromGo(r.edges) as { candidates?: string[]; confidence: string; evidence: { line: number } }[];
+      expect(calls.map((e) => [e.confidence, e.candidates, e.evidence.line])).toEqual([['ambiguous', MERGED, 3]]);
+      expect(r.unresolved).toEqual([]);
+    }
   });
 
-  it('un choque posterior con una entrada ya topada suma candidatas, sin volver a crear la arista', () => {
-    const sources = {
-      'A.swift': 'class Base {\n    func run() {}\n}\n',
-      'B.swift': 'class R1: Base {}\n',
-      'C.swift': 'struct R1 {\n    func run() {}\n}\n',
-      'D.swift': 'class R2: Base {}\n',
-      'E.swift': 'struct R2 {\n    func run() {}\n}\n',
-      'F.swift': 'class R3: Base {}\n',
-      'G.swift': 'struct R3 {\n    func run() {}\n}\n',
-      ...caller('        R1.run()\n        R2.run()\n        R3.run()'),
-    };
-    const r = resolveSources(sources, ctx(2));
-    expect(callsFromGo(r.edges)).toEqual([]);
-    expect(r.unresolved).toEqual([
-      { from: GO, kind: 'calls', name: 'run', candidateCount: 4, evidence: { file: 'Z.swift', line: 3 } },
+  it('una llamada con un solo destino nunca queda sin resolver por choque (ambos órdenes)', () => {
+    const orders = [
+      '        R1.run()\n        R2.run()\n        Base.run()',
+      '        Base.run()\n        R1.run()\n        R2.run()',
+    ];
+    for (const body of orders) {
+      const r = resolveSources(collide(body), ctx(2));
+      const calls = callsFromGo(r.edges) as { candidates?: string[]; confidence: string }[];
+      expect(calls.map((e) => [e.confidence, e.candidates]), body).toEqual([['ambiguous', MERGED]]);
+      expect(r.unresolved, body).toEqual([]);
+    }
+  });
+
+  it('una referencia propia sobre el tope queda sin resolver aunque comparta id con una arista', () => {
+    // make().run() -> 3 candidatas propias (> 2); R1.run() -> 2 candidatas, la arista se queda.
+    const r = resolveSources(collide('        R1.run()\n        make().run()'), ctx(2));
+    expect((callsFromGo(r.edges) as { candidates?: string[] }[]).map((e) => e.candidates)).toEqual([
+      ['A.swift#Base.run()', 'C.swift#R1.run()'],
     ]);
+    expect(r.unresolved.map((u) => [u.candidateCount, u.evidence.line])).toEqual([[3, 4]]);
+  });
+
+  it('candidateLayers: capas distintas de las candidatas, ordenadas', () => {
+    const layered: ResolveContext = {
+      ...ctx(),
+      place: (f) => ({ groups: [], layer: f.startsWith('T1') ? null : f < 'T4' ? 'data' : 'app', layerGuessed: false }),
+    };
+    const r = resolveSources({ ...typesWithRun(6), ...caller('        make().run()') }, layered);
+    expect(r.unresolved.map((u) => u.candidateLayers)).toEqual([['app', 'data']]);
+    expect(r.unresolved[0]!.unlayeredCandidates).toBe(1);
   });
 });

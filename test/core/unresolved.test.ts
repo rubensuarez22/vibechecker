@@ -1,6 +1,6 @@
 // Llamadas sin resolver (decisión D1): configuración, contexto, capa exacta, foto/patch y sesión.
 import { readFileSync } from 'node:fs';
-import { cp, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, realpath, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -9,7 +9,8 @@ import type { TargetMap } from '../../src/lang/swift/targets.js';
 import { defaultConfig, loadConfig } from '../../src/core/config.js';
 import { buildResolveContext } from '../../src/core/context.js';
 import { mergeExact } from '../../src/core/merge.js';
-import { ProjectSession } from '../../src/core/session.js';
+import { layerViolations, unresolvedCallKey } from '../../src/core/rules.js';
+import { livingUnresolved, ProjectSession } from '../../src/core/session.js';
 import {
   applyPatch, diffSnapshots, isEmptyPatch, normalizeSnapshot, type ProjectSnapshot,
 } from '../../src/core/snapshot.js';
@@ -193,5 +194,64 @@ describe('sesión: el tope del config llega a la foto', () => {
     const s = await ProjectSession.open(dir, { watch: false, exact: false });
     sessions.push(s);
     expect(s.snapshot().unresolved).toEqual([]);
+  });
+});
+
+describe('capas: llamadas sin resolver con violación segura', () => {
+  const FROM = 'P.swift#V.go()';
+  const from: GraphNode = { id: FROM, kind: 'function', name: 'go()', parent: null, layer: 'presentation', origin: 'production' };
+  const entry = (candidateLayers: string[], extra: Partial<UnresolvedCall> = {}): UnresolvedCall => ({
+    from: FROM, kind: 'calls', name: 'run', candidateCount: 6, candidateLayers, evidence: { file: 'P.swift', line: 4 }, ...extra,
+  });
+  const graphWith = (...unresolved: UnresolvedCall[]): Graph => ({ nodes: new Map([[FROM, from]]), edges: new Map(), unresolved });
+
+  it('6 candidatas, todas en una capa prohibida: una violación con la llave `unresolved`', () => {
+    const u = entry(['data']);
+    const key = unresolvedCallKey(u);
+    expect(key).toBe('P.swift#V.go()|calls|run|P.swift:4');
+    expect(layerViolations(graphWith(u), defaultConfig())).toEqual([{
+      edgeId: `unresolved:${key}`, unresolved: key, fromLayer: 'presentation', toLayer: 'data',
+      rule: 'layer-dependency', label: '✕ presentation → data (rompe capas)',
+    }]);
+  });
+
+  it('varias capas, todas prohibidas: toLayer es la primera (orden alfabético)', () => {
+    const v = layerViolations(graphWith(entry(['app', 'data'])), defaultConfig());
+    expect(v.map((x) => [x.toLayer, x.label])).toEqual([['app', '✕ presentation → app (rompe capas)']]);
+  });
+
+  it('mezcla con una capa permitida, misma capa, o candidatas sin capa: ninguna violación', () => {
+    expect(layerViolations(graphWith(entry(['data', 'domain'])), defaultConfig())).toEqual([]);
+    expect(layerViolations(graphWith(entry(['data', 'presentation'])), defaultConfig())).toEqual([]);
+    expect(layerViolations(graphWith(entry(['data'], { unlayeredCandidates: 1 })), defaultConfig())).toEqual([]);
+    expect(layerViolations(graphWith(entry([])), defaultConfig())).toEqual([]);
+  });
+
+  it('las etiquetas entran en la llave', () => {
+    expect(unresolvedCallKey(entry([], { labels: ['x', '*'] }))).toBe('P.swift#V.go()|calls|run(x:*:)|P.swift:4');
+  });
+});
+
+describe('sesión: llamadas sin resolver de nodos que ya no existen', () => {
+  it('livingUnresolved descarta las entradas cuyo `from` no está en el grafo', () => {
+    const alive: GraphNode = { id: 'A.swift#A.go()', kind: 'function', name: 'go()', parent: null, origin: 'production' };
+    const u = (f: string): UnresolvedCall => ({ from: f, kind: 'calls', name: 'run', candidateCount: 6, candidateLayers: [], evidence: { file: 'A.swift', line: 1 } });
+    const g: Graph = { nodes: new Map([[alive.id, alive]]), edges: new Map(), unresolved: [u(alive.id), u('Gone.swift#G.go()')] };
+    expect(livingUnresolved(g)).toEqual([u(alive.id)]);
+  });
+
+  it('borrar el archivo que llama quita sus llamadas sin resolver de la foto', async () => {
+    const dir = await tempDir();
+    await cp(BASIC_ROOT, dir, { recursive: true, filter: (src) => !src.split('/').includes('.build') });
+    await writeFile(join(dir, '.vibechecker.json'), JSON.stringify({ ...defaultConfig(), maxAmbiguousCandidates: 1 }));
+    const s = await ProjectSession.open(dir, { watch: false, exact: false });
+    sessions.push(s);
+    const victim = s.snapshot().unresolved[0]!.evidence.file;
+    await unlink(join(dir, victim));
+    await s.fileChanged(victim);
+    const snap = s.snapshot();
+    const ids = new Set(snap.nodes.map((n) => n.id));
+    expect(snap.unresolved.some((x) => x.evidence.file === victim)).toBe(false);
+    for (const x of snap.unresolved) expect(ids.has(x.from)).toBe(true);
   });
 });

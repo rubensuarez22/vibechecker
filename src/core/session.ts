@@ -8,7 +8,7 @@ import type { ExactFacts, ExactStatus, FastAnalyzer, FileFacts } from '../lang/a
 import { findIndexStore, type ExactLoadOptions } from '../lang/swift/exactIndex.js';
 import { loadSwiftFast, swiftExact } from '../lang/swift/index.js';
 import { loadTargetMap, type TargetMap } from '../lang/swift/targets.js';
-import type { Graph, GraphEdge, GraphNode, NodeId, SourceRange } from '../model/graph.js';
+import type { Graph, GraphEdge, GraphNode, NodeId, SourceRange, UnresolvedCall } from '../model/graph.js';
 import { edgeId } from '../model/ids.js';
 import { assignFolderToLayer, CONFIG_FILE, loadConfig, saveConfig, type VibeConfig } from './config.js';
 import { buildResolveContext } from './context.js';
@@ -427,7 +427,7 @@ export class ProjectSession {
     graph = {
       nodes: graph.nodes,
       edges: livingEdges(graph),
-      unresolved: graph.unresolved.filter((u) => graph.nodes.has(u.from)),
+      unresolved: livingUnresolved(graph),
     };
 
     const hashes = new Map<NodeId, string>();
@@ -632,6 +632,14 @@ export class ProjectSession {
   private indexChanged(): void {
     this.debounce('index', this.timing.indexDebounceMs, () => { void this.refreshExact(); });
   }
+}
+
+/**
+ * Llamadas sin resolver cuyo nodo `from` sigue vivo. Respaldo: resolve solo las emite desde nodos
+ * existentes, pero un grafo fusionado no debe mostrar nunca una llamada de un nodo que ya no está.
+ */
+export function livingUnresolved(g: Graph): UnresolvedCall[] {
+  return g.unresolved.filter((u) => g.nodes.has(u.from));
 }
 
 /**

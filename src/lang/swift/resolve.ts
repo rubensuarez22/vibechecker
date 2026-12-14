@@ -184,49 +184,55 @@ export function resolve(
 
   // ---- aristas
   const edges = new Map<string, GraphEdge>();
-  /** Nombre y etiquetas de la referencia que creó cada arista (para anotarla si se topa al unirse). */
-  const edgeRef = new Map<string, { name: string; labels: readonly string[] | undefined }>();
-  // Llamadas sin resolver (más candidatas que el tope), sin duplicados por (from, kind, nombre, etiquetas, línea).
+  // Llamadas sin resolver (su propia lista pasa del tope), sin duplicados por (from, kind, nombre, etiquetas, línea).
   const unresolved = new Map<string, UnresolvedCall>();
-  // Aristas que se toparon al unir candidatas por choque de id: las siguientes uniones suman aquí.
-  const capped = new Map<string, { entry: UnresolvedCall; cands: Set<NodeId> }>();
+  // Capas de una lista de candidatas; las listas compartidas (congeladas) se calculan una vez.
+  const layerMemo = new WeakMap<readonly NodeId[], { layers: string[]; unlayered: number }>();
+  const layersOf = (cands: readonly NodeId[]): { layers: string[]; unlayered: number } => {
+    let r = layerMemo.get(cands);
+    if (!r) {
+      const set = new Set<string>();
+      let unlayered = 0;
+      for (const c of cands) {
+        const l = nodes.get(c)?.layer;
+        if (l === undefined) unlayered++; else set.add(l);
+      }
+      r = { layers: [...set].sort(), unlayered };
+      if (Object.isFrozen(cands)) layerMemo.set(cands, r);
+    }
+    return r;
+  };
   const note = (
     from: NodeId, kind: EdgeKind, name: string, labels: readonly string[] | undefined,
-    count: number, file: string, line: number,
-  ): UnresolvedCall => {
+    cands: readonly NodeId[], file: string, line: number,
+  ): void => {
     const key = `${from}\0${kind}\0${name}\0${labels?.join('\0') ?? ''}\0${file}\0${line}`;
-    const prev = unresolved.get(key);
-    if (prev) {
-      prev.candidateCount = Math.max(prev.candidateCount, count);
-      return prev;
-    }
-    const u: UnresolvedCall = {
+    if (unresolved.has(key)) return;
+    const { layers, unlayered } = layersOf(cands);
+    unresolved.set(key, {
       from, kind, name, ...(labels && labels.length > 0 ? { labels: [...labels] } : {}),
-      candidateCount: count, evidence: { file, line },
-    };
-    unresolved.set(key, u);
-    return u;
+      candidateCount: cands.length, candidateLayers: layers, ...(unlayered > 0 ? { unlayeredCandidates: unlayered } : {}),
+      evidence: { file, line },
+    });
   };
-  /** `sorted`: `targets` ya viene ordenada y sin duplicados (p. ej. una lista compartida de la caché). */
+  /**
+   * `sorted`: `targets` ya viene ordenada y sin duplicados (p. ej. una lista compartida de la caché).
+   * El tope se aplica a la lista propia de cada referencia; una unión por choque de id que crece
+   * más allá del tope sigue siendo una arista ambigua.
+   */
   const add = (
     from: NodeId, targets: readonly NodeId[], kind: EdgeKind, file: string, line: number,
     name: string, labels: readonly string[] | undefined, sorted = false,
   ): void => {
     if (targets.length === 0) return;
-    if (sorted && targets.length > maxCands) { note(from, kind, name, labels, targets.length, file, line); return; }
+    if (sorted && targets.length > maxCands) { note(from, kind, name, labels, targets, file, line); return; }
     const uniq = (sorted ? targets : [...new Set(targets)].sort()) as NodeId[];
     if (uniq.length === 0) return;
     // más candidatas que el tope: sin arista, la llamada queda sin resolver en el nodo que llama
-    if (uniq.length > maxCands) { note(from, kind, name, labels, uniq.length, file, line); return; }
+    if (uniq.length > maxCands) { note(from, kind, name, labels, uniq, file, line); return; }
     const to = uniq[0]!;
     const id = edgeId(from, to, kind);
     const ambiguous = uniq.length > 1;
-    const top = capped.get(id);
-    if (top) {
-      for (const c of uniq) top.cands.add(c);
-      top.entry.candidateCount = Math.max(top.entry.candidateCount, top.cands.size);
-      return;
-    }
     const prev = edges.get(id);
     if (prev) {
       // mismo id: si alguna es ambigua, se unen los candidatos; la primera evidencia se queda
@@ -234,18 +240,9 @@ export function resolve(
       // atajos sin cambio: la misma lista, o una probable cuyo destino ya es el primer candidato
       if (prev.candidates === uniq || (prev.candidates && !ambiguous)) return;
       const merged = [...new Set([...(prev.candidates ?? [prev.to]), ...uniq])].sort();
-      if (merged.length > maxCands) {
-        // la unión pasó del tope: deja de ser arista y se anota con la primera evidencia
-        edges.delete(id);
-        const ref = edgeRef.get(id)!;
-        const entry = note(from, kind, ref.name, ref.labels, merged.length, prev.evidence.file, prev.evidence.line);
-        capped.set(id, { entry, cands: new Set(merged) });
-        return;
-      }
       if (merged.length > 1) { prev.confidence = 'ambiguous'; prev.candidates = merged; }
       return;
     }
-    edgeRef.set(id, { name, labels });
     edges.set(id, {
       id, from, to, kind,
       confidence: ambiguous ? 'ambiguous' : 'probable',

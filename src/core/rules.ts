@@ -1,4 +1,4 @@
-import type { Graph, GraphEdge, NodeId } from '../model/graph.js';
+import type { Graph, GraphEdge, NodeId, UnresolvedCall } from '../model/graph.js';
 import type { VibeConfig } from './config.js';
 
 export interface Violation {
@@ -7,6 +7,17 @@ export interface Violation {
   toLayer: string;
   rule: 'layer-dependency';
   label: string;
+  /**
+   * Solo en violaciones de una llamada sin resolver: su llave (`unresolvedCallKey`). Entonces
+   * `edgeId` es `unresolved:<llave>` (nunca coincide con el id de una arista).
+   */
+  unresolved?: string;
+}
+
+/** Llave estable de una llamada sin resolver: `${from}|${kind}|${name}(labels)|${file}:${line}`. */
+export function unresolvedCallKey(u: UnresolvedCall): string {
+  const labels = u.labels && u.labels.length > 0 ? `(${u.labels.map((l) => `${l}:`).join('')})` : '';
+  return `${u.from}|${u.kind}|${u.name}${labels}|${u.evidence.file}:${u.evidence.line}`;
 }
 
 /** Closest ancestor-or-self of kind `type`; null if none (groups, orphans). */
@@ -42,7 +53,7 @@ function violates(config: VibeConfig, fromLayer: string, toLayer: string): boole
  * Layer of each endpoint comes from the node's `layer`. Ambiguous edges violate only if
  * EVERY candidate violates (a single allowed candidate means no violation; a candidate without
  * layer does not count as violating). `toLayer` is always the layer of `e.to`, even for ambiguous
- * edges. Sorted by edgeId.
+ * edges. Unresolved calls (see the loop below) also count. Sorted by edgeId.
  */
 export function layerViolations(graph: Graph, config: VibeConfig): Violation[] {
   const out: Violation[] = [];
@@ -58,6 +69,23 @@ export function layerViolations(graph: Graph, config: VibeConfig): Violation[] {
       toLayer,
       rule: 'layer-dependency',
       label: `✕ ${fromLayer} → ${toLayer} (rompe capas)`,
+    });
+  }
+  // Llamadas sin resolver: violación segura solo si TODAS sus candidatas tienen capa y la violan.
+  // toLayer = la primera capa de `candidateLayers` (la única si todas comparten capa).
+  for (const u of graph.unresolved ?? []) {
+    const fromLayer = graph.nodes.get(u.from)?.layer;
+    const toLayer = u.candidateLayers[0];
+    if (!fromLayer || toLayer === undefined || (u.unlayeredCandidates ?? 0) > 0) continue;
+    if (!u.candidateLayers.every((l) => violates(config, fromLayer, l))) continue;
+    const key = unresolvedCallKey(u);
+    out.push({
+      edgeId: `unresolved:${key}`,
+      fromLayer,
+      toLayer,
+      rule: 'layer-dependency',
+      label: `✕ ${fromLayer} → ${toLayer} (rompe capas)`,
+      unresolved: key,
     });
   }
   return out.sort((a, b) => (a.edgeId < b.edgeId ? -1 : a.edgeId > b.edgeId ? 1 : 0));

@@ -39,9 +39,10 @@ export interface GraphEdge {
 }
 
 /**
- * Llamada (o referencia) de la capa rápida con más candidatas que el tope
+ * Referencia de la capa rápida cuya propia lista de candidatas pasa del tope
  * (`maxAmbiguousCandidates`): no se dibuja arista, se anota en el nodo que llama
- * ("sin resolver, N candidatos").
+ * ("sin resolver, N candidatos"). Cubre todo tipo de arista (`kind`: calls, uses, creates,
+ * implements, inherits); el nombre "Call" se conserva por compatibilidad.
  */
 export interface UnresolvedCall {
   from: NodeId;
@@ -51,6 +52,10 @@ export interface UnresolvedCall {
   /** Etiquetas de la llamada (`run(x:)` -> ['x']; '*' = closure final). Ausente si no hay. */
   labels?: string[];
   candidateCount: number;
+  /** Capas distintas (ids) de las candidatas que tienen capa, ordenadas. */
+  candidateLayers: string[];
+  /** Cuántas candidatas no tienen capa; ausente si todas la tienen. */
+  unlayeredCandidates?: number;
   evidence: { file: string; line: number };
   /** Archivo con índice viejo: la capa exacta aún no lo confirma. */
   awaitingConfirmation?: boolean;

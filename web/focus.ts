@@ -77,13 +77,24 @@ const CONTEXT_PER_SIDE = 2;
 
 export function isolatedView(s: ProjectSnapshot, o: Observation, origins: ReadonlySet<Origin>): IsolatedView {
   const byId = nodesById(s);
-  const passes = (id: NodeId): boolean => originPasses(byId, id, origins);
-  // aristas reales entre tipos (sin las internas de un tipo)
+  const passCache = new Map<NodeId, boolean>();
+  const passes = (id: NodeId): boolean => {
+    let ok = passCache.get(id);
+    if (ok === undefined) passCache.set(id, (ok = originPasses(byId, id, origins)));
+    return ok;
+  };
+  // aristas reales entre tipos (sin las internas de un tipo); el tipo de cada extremo, en caché
+  const typeCache = new Map<NodeId, NodeId>();
+  const tid = (id: NodeId): NodeId => {
+    let t = typeCache.get(id);
+    if (t === undefined) typeCache.set(id, (t = typeIdOf(byId, id)));
+    return t;
+  };
   const typeEdges = new Map<string, { from: NodeId; to: NodeId; edgeIds: string[] }>();
   for (const e of s.edges) {
     if (!passes(e.from) || !passes(e.to)) continue;
-    const a = typeIdOf(byId, e.from);
-    const b = typeIdOf(byId, e.to);
+    const a = tid(e.from);
+    const b = tid(e.to);
     if (a === b) continue;
     const k = `${a}->${b}`;
     let t = typeEdges.get(k);
@@ -153,7 +164,8 @@ const CONF_RANK: Record<Confidence, number> = { ambiguous: 0, probable: 1, confi
 
 export function isolatedScene(s: ProjectSnapshot, o: Observation, v: IsolatedView, index: number, total: number): IsolatedScene {
   const byId = nodesById(s);
-  const edgeConf = new Map(s.edges.map((e) => [e.id, e.confidence]));
+  const wanted = new Set(v.edges.flatMap((e) => e.edgeIds));
+  const edgeConf = new Map(s.edges.filter((e) => wanted.has(e.id)).map((e) => [e.id, e.confidence]));
   const confOf = (ids: string[]): Confidence =>
     ids.map((id) => edgeConf.get(id) ?? 'probable').reduce((a, b) => (CONF_RANK[b] < CONF_RANK[a] ? b : a), 'confirmed' as Confidence);
   const lettering = `Vista aislada · observación ${index} de ${total}`;

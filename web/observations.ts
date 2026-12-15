@@ -1,7 +1,7 @@
 // Panel de Observaciones (puro, sin DOM): lo que hay que revisar, dicho con una frase.
 // Violaciones de capa agrupadas por pareja de tipos, las de llamadas sin resolver y los ciclos.
 import type { ProjectSnapshot } from '../src/core/snapshot.js';
-import type { Confidence, GraphEdge, NodeId, Origin } from '../src/model/graph.js';
+import type { Confidence, GraphEdge, NodeId, Origin, UnresolvedCall } from '../src/model/graph.js';
 import { unresolvedCallKey } from '../src/core/rules.js';
 import { displayName, layerNameOf, nodesById, originPasses, typeIdOf, typeName, unresolvedName, VERB } from './names.js';
 
@@ -41,7 +41,9 @@ const byRef = (a: ObservationRef, b: ObservationRef): number =>
 
 export function observations(s: ProjectSnapshot, origins: ReadonlySet<Origin>): Observation[] {
   const byId = nodesById(s);
-  const edges = new Map(s.edges.map((e) => [e.id, e]));
+  // solo las aristas que rompen capas (decenas), no todas (miles)
+  const violating = new Set(s.violations.map((v) => v.edgeId));
+  const edges = new Map(s.edges.filter((e) => violating.has(e.id)).map((e) => [e.id, e]));
   const passes = (id: NodeId): boolean => originPasses(byId, id, origins);
   const out: Observation[] = [];
 
@@ -85,7 +87,9 @@ export function observations(s: ProjectSnapshot, origins: ReadonlySet<Origin>): 
   }
 
   // Violaciones de llamadas sin resolver (sin arista).
-  const unresolvedByKey = new Map(s.unresolved.map((u) => [unresolvedCallKey(u), u]));
+  const unresolvedByKey = s.violations.some((v) => v.unresolved !== undefined)
+    ? new Map(s.unresolved.map((u) => [unresolvedCallKey(u), u]))
+    : new Map<string, UnresolvedCall>();
   for (const v of s.violations) {
     if (v.unresolved === undefined) continue;
     const u = unresolvedByKey.get(v.unresolved);
@@ -102,27 +106,45 @@ export function observations(s: ProjectSnapshot, origins: ReadonlySet<Origin>): 
     });
   }
 
-  // Ciclos: evidencia de la primera arista entre dos tipos del ciclo.
-  for (const cyc of s.cycles) {
-    if (!cyc.every(passes)) continue;
-    const members = new Set(cyc);
-    const inner = s.edges
-      .filter((e) => {
-        const a = typeIdOf(byId, e.from);
-        const b = typeIdOf(byId, e.to);
-        return a !== b && members.has(a) && members.has(b);
-      })
+  // Ciclos: evidencia de la primera arista entre dos tipos del ciclo. Una sola pasada por las aristas
+  // (con el tipo de cada extremo en caché): con miles de aristas, una por ciclo no cabe en un patch.
+  const shown = s.cycles.filter((cyc) => cyc.every(passes));
+  const cyclesOf = new Map<NodeId, number[]>();
+  shown.forEach((cyc, i) => {
+    for (const id of cyc) cyclesOf.set(id, [...(cyclesOf.get(id) ?? []), i]);
+  });
+  const inner: GraphEdge[][] = shown.map(() => []);
+  if (shown.length > 0) {
+    const typeCache = new Map<NodeId, NodeId>();
+    const tid = (id: NodeId): NodeId => {
+      let t = typeCache.get(id);
+      if (t === undefined) typeCache.set(id, (t = typeIdOf(byId, id)));
+      return t;
+    };
+    for (const e of s.edges) {
+      const a = tid(e.from);
+      const ia = cyclesOf.get(a);
+      if (!ia) continue;
+      const b = tid(e.to);
+      if (a === b) continue;
+      const ib = cyclesOf.get(b);
+      if (!ib) continue;
+      for (const i of ia) if (ib.includes(i)) inner[i]!.push(e);
+    }
+  }
+  shown.forEach((cyc, i) => {
+    const refs = inner[i]!
       .map((e) => ({ e, ref: { edgeId: e.id, file: e.evidence.file, line: e.evidence.line } }))
       .sort((x, y) => byRef(x.ref, y.ref));
     let confidence: Confidence = 'confirmed';
-    for (const { e } of inner) confidence = worst(confidence, e.confidence);
+    for (const { e } of refs) confidence = worst(confidence, e.confidence);
     const names = cyc.map((id) => displayName(byId, id));
     out.push({
       id: `cycle:${cyc.join('|')}`, kind: 'cycle', title: names.join(' ↻ '), fromName: names[0] ?? '', verb: '↻',
       toName: names[1] ?? '', fromId: cyc[0]!, toId: cyc[1] ?? cyc[0]!, subtitle: 'Ciclo', confidence,
-      refs: inner.slice(0, 1).map((x) => x.ref), candidates: [], cycle: [...cyc],
+      refs: refs.slice(0, 1).map((x) => x.ref), candidates: [], cycle: [...cyc],
     });
-  }
+  });
 
   return out.sort((a, b) =>
     KIND_ORDER[a.kind] - KIND_ORDER[b.kind]

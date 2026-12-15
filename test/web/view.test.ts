@@ -5,7 +5,7 @@ import type { ProjectSnapshot } from '../../src/core/snapshot.js';
 import { defaultConfig } from '../../src/core/config.js';
 import type { GraphNode, NodeId, Origin } from '../../src/model/graph.js';
 import { unresolvedCallKey } from '../../src/core/rules.js';
-import { confirmedPercent, HEALTH_GLYPH, nodeSubtitle, visibleGraph, type ViewEdge, type ViewState } from '../../web/view.js';
+import { confirmedPercent, edgeLabels, HEALTH_GLYPH, nodeSubtitle, visibleGraph, type ViewEdge, type ViewState } from '../../web/view.js';
 
 const BASIC = fileURLToPath(new URL('../../fixtures/swift/Basic/', import.meta.url));
 const ALL_ORIGINS: Origin[] = ['production', 'test', 'debug', 'other-target'];
@@ -79,10 +79,26 @@ describe('visibleGraph sobre Basic', () => {
     expect(noDebug.edges.some((x) => x.from.startsWith(FAKE) || x.to.startsWith(FAKE))).toBe(false);
   });
 
-  it('la etiqueta de violación usa los nombres de capa de la config', () => {
+  it('la etiqueta de violación es corta y va anclada al origen', () => {
     const g = visibleGraph(snap, state([BASIC_GROUP]));
     const e = g.edges.find((x) => x.from === PRESENTATION && x.to === DATA)!;
-    expect(e.violation).toBe('✕ Presentation → Data (rompe capas)');
+    expect(e.violation).toBe(true);
+    expect(edgeLabels(e)).toEqual({ source: '✕ 3 refs', mid: ' ? ' });
+  });
+
+  it('una violación de una sola arista dice el verbo y la línea', () => {
+    const g = visibleGraph(snap, state(allExpanded(snap)));
+    const e = g.edges.find((x) => x.from.endsWith('#CheckoutViewModel.backdoor'))!;
+    expect(e.violationLine).toBe(3);
+    expect(edgeLabels(e)).toEqual({ source: '✕ crea · línea 3', mid: '' });
+  });
+
+  it('×N pasa a «N refs» y el «?» solo conserva su objetivo de 20 × 20', () => {
+    const base: ViewEdge = { id: 'a->b', from: 'a', to: 'b', kinds: ['uses'], confidence: 'probable', count: 3, inCycle: false, awaiting: false };
+    expect(edgeLabels(base)).toEqual({ source: '', mid: '3 refs' });
+    expect(edgeLabels({ ...base, confidence: 'ambiguous' })).toEqual({ source: '', mid: '? · 3 refs' });
+    expect(edgeLabels({ ...base, count: 1, confidence: 'ambiguous' })).toEqual({ source: '', mid: ' ? ' });
+    expect(edgeLabels({ ...base, count: 1, inCycle: true, awaiting: true })).toEqual({ source: '', mid: '↻ ciclo · ⧖ esperando confirmación' });
   });
 
   it('glifos concretos: Cache sano es ●', () => {

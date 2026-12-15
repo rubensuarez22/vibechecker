@@ -47,7 +47,10 @@ export interface ViewEdge {
   kinds: EdgeKind[];
   confidence: Confidence;
   count: number;
-  violation?: string;
+  /** La flecha (o alguna de las que agrupa) rompe capas. */
+  violation?: true;
+  /** Línea de la evidencia, solo si la flecha es una única arista real que rompe capas. */
+  violationLine?: number;
   inCycle: boolean;
   awaiting: boolean;
   /** Cuántas de las `count` aristas reales están confirmadas. */
@@ -239,7 +242,10 @@ export function visibleGraph(s: ProjectSnapshot, v: ViewState): { nodes: ViewNod
     g.kinds.add(e.kind);
     if (CONF_RANK[e.confidence] < CONF_RANK[x.confidence]) x.confidence = e.confidence;
     if (e.confidence === 'confirmed') x.confirmedCount = (x.confirmedCount ?? 0) + 1;
-    if (viol !== undefined && x.violation === undefined) x.violation = viol.label;
+    if (viol !== undefined && x.violation === undefined) {
+      x.violation = true;
+      x.violationLine = e.evidence.line;
+    }
     if (e.awaitingConfirmation) x.awaiting = true;
     const tf = typeOf(e.from);
     const tt = typeOf(e.to);
@@ -253,7 +259,11 @@ export function visibleGraph(s: ProjectSnapshot, v: ViewState): { nodes: ViewNod
     violationsBy.set(a, (violationsBy.get(a) ?? 0) + 1);
   }
   const edges = [...aggs.values()]
-    .map((g) => ({ ...g.e, kinds: [...g.kinds].sort() }))
+    .map((g) => {
+      const e: ViewEdge = { ...g.e, kinds: [...g.kinds].sort() };
+      if (e.count !== 1) delete e.violationLine;
+      return e;
+    })
     .filter((e) => visible.has(e.from) && visible.has(e.to))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
@@ -432,4 +442,29 @@ export function search(s: ProjectSnapshot, q: string, origins?: ReadonlySet<Orig
   }
   hits.sort((a, b) => a.rank - b.rank || a.kind - b.kind || a.len - b.len || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return hits.slice(0, SEARCH_LIMIT).map((h) => h.id);
+}
+
+const KIND_WORD: Record<EdgeKind, string> = {
+  calls: 'llama', uses: 'usa', creates: 'crea', implements: 'implementa', inherits: 'hereda',
+};
+
+/**
+ * Etiquetas de una flecha (estilo-elegido §12.6). `source` va anclada al origen y solo existe en
+ * violaciones: `✕ crea · línea 3` o `✕ 3 refs`. `mid` lleva `?`, `↻ ciclo`, `⧖ esperando
+ * confirmación` y `N refs` (este último, solo si no lo dice ya `source`).
+ */
+export function edgeLabels(e: ViewEdge): { source: string; mid: string } {
+  let source = '';
+  if (e.violation) {
+    source = e.count > 1 ? `✕ ${e.count} refs`
+      : `✕ ${e.kinds.map((k) => KIND_WORD[k]).join(' · ')}${e.violationLine !== undefined ? ` · línea ${e.violationLine}` : ''}`;
+  }
+  const parts: string[] = [];
+  if (e.confidence === 'ambiguous') parts.push('?');
+  if (e.inCycle) parts.push('↻ ciclo');
+  if (e.awaiting) parts.push('⧖ esperando confirmación');
+  if (e.count > 1 && !e.violation) parts.push(`${e.count} refs`);
+  // «?» solo: espacios finos para que el objetivo de clic mida al menos 20 × 20 px
+  if (parts.length === 1 && parts[0] === '?') return { source, mid: ' ? ' };
+  return { source, mid: parts.join(' · ') };
 }

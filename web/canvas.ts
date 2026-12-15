@@ -5,7 +5,7 @@ import fcose from 'cytoscape-fcose';
 import type { ProjectSnapshot } from '../src/core/snapshot.js';
 import type { NodeId, Origin } from '../src/model/graph.js';
 import {
-  DEFAULT_ORIGINS, HEALTH_WORD, healthSummary, nodeSubtitle, visibleGraph,
+  DEFAULT_ORIGINS, edgeLabels, HEALTH_WORD, healthSummary, nodeSubtitle, visibleGraph,
   type ViewEdge, type ViewNode, type ViewState,
 } from './view.js';
 
@@ -51,18 +51,6 @@ const esc = (s: string): string =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 const healthClass = (h: string): string => (h === 'no-data' ? 'nodata' : h);
-
-function edgeLabel(e: ViewEdge): string {
-  const parts: string[] = [];
-  if (e.violation) parts.push(e.violation);
-  if (e.confidence === 'ambiguous') parts.push('?');
-  if (e.inCycle) parts.push('↻ ciclo');
-  if (e.awaiting) parts.push('⧖ esperando confirmación');
-  if (e.count > 1) parts.push(`×${e.count}`);
-  // «?» solo: espacios finos para que el objetivo de clic mida al menos 20 × 20 px
-  if (parts.length === 1 && parts[0] === '?') return ' ? ';
-  return parts.join(' · ');
-}
 
 /** Texto que se anuncia al seleccionar (lectores de pantalla). */
 function describeNode(n: ViewNode): string {
@@ -178,13 +166,13 @@ function buildStyle(t: Tokens, ambiguousPad: number): cytoscape.StylesheetJson {
       style: {
         'curve-style': 'bezier', width: 1.25, 'line-color': t.edge, 'line-style': 'solid',
         'target-arrow-shape': 'triangle', 'target-arrow-color': t.edge, 'arrow-scale': 1,
-        label: 'data(label)', 'font-family': font, 'font-size': 11, 'font-weight': 500, color: t.text,
+        label: 'data(label)', 'source-label': 'data(sourceLabel)', 'source-text-offset': 24, 'font-family': font, 'font-size': 11, 'font-weight': 500, color: t.text,
         'text-background-color': t.surface, 'text-background-opacity': 1, 'text-background-padding': 3,
         'text-border-width': 1, 'text-border-color': t.border, 'text-border-opacity': 1,
         'text-background-shape': 'roundrectangle', 'text-events': 'yes', 'overlay-opacity': 0,
       },
     },
-    { selector: 'edge[label = ""]', style: { 'text-background-opacity': 0, 'text-border-opacity': 0 } },
+    { selector: 'edge[label = ""][sourceLabel = ""]', style: { 'text-background-opacity': 0, 'text-border-opacity': 0 } },
     { selector: 'edge.probable', style: { 'line-style': 'dashed', 'line-dash-pattern': [6, 4] } },
     {
       selector: 'edge.ambiguous',
@@ -575,7 +563,8 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
       });
       // 4) aristas
       for (const e of g.edges) {
-        const data = { id: e.id, source: e.from, target: e.to, label: edgeLabel(e) };
+        const labels = edgeLabels(e);
+        const data = { id: e.id, source: e.from, target: e.to, label: labels.mid, sourceLabel: labels.source };
         const el = cy.getElementById(e.id);
         if (el.empty()) cy.add({ group: 'edges', data, classes: edgeClasses(e) });
         else {

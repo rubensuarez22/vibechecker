@@ -57,3 +57,43 @@ describe('observations', () => {
     expect(observations({ ...snap, violations: [], cycles: [] }, new Set(['production']))).toEqual([]);
   });
 });
+
+import { certaintyText, ruleText } from '../../web/observations.js';
+
+describe('certaintyText', () => {
+  it('never says Xcode checks layers', () => {
+    for (const c of ['confirmed', 'probable', 'ambiguous'] as const) {
+      const t = certaintyText(c, ['Cache.load()', 'Store.load()']);
+      for (const text of [t.long, t.short]) {
+        expect(text).not.toMatch(/Xcode (revisa|detecta|comprueba)/);
+        expect(text).not.toMatch(/compila.*para confirmar(la|las)?\b(?! la referencia)/);
+      }
+    }
+  });
+  it('explains each confidence', () => {
+    expect(certaintyText('confirmed').word).toBe('confirmada');
+    expect(certaintyText('confirmed').long).toBe('Confirmada con el índice de Xcode.');
+    expect(certaintyText('probable').long).toBe(
+      'Se resolvió por nombre: coincide con un solo tipo del proyecto. El índice que Xcode genera al compilar confirmaría la referencia. La regla de capas siempre la revisa VibeChecker.');
+    expect(certaintyText('ambiguous', ['Cache.load()', 'Store.load()']).long).toBe(
+      'El nombre coincide con 2 tipos: Cache.load() y Store.load(). El índice de Xcode diría cuál es.');
+    expect(certaintyText('probable').short).toBe(
+      'Regla de VibeChecker. La flecha es probable porque el nombre solo coincide con este tipo; con el índice de Xcode quedaría confirmada.');
+  });
+});
+
+describe('ruleText', () => {
+  it('names the guessed folders once', () => {
+    const o = observations(snap, new Set(['production']))[1]!;
+    expect(ruleText(snap, o)).toBe('Presentation no puede depender de Data. Capas adivinadas por carpeta: Sources/Basic/Presentation y Sources/Basic/Data.');
+  });
+  it('says the layers come from the config when they are confirmed', () => {
+    const conf = { ...snap, config: { ...snap.config, layers: snap.config.layers.map((l) => ({ ...l, confirmed: true })) } };
+    const o = observations(conf, new Set(['production']))[1]!;
+    expect(ruleText(conf, o)).toBe('Presentation no puede depender de Data. Capas definidas en .vibechecker.json.');
+  });
+  it('a cycle explains why it matters', () => {
+    const o = observations(snap, new Set(['production']))[2]!;
+    expect(ruleText(snap, o)).toBe('Estos tipos se usan entre sí; ninguno se puede probar ni cambiar por separado.');
+  });
+});

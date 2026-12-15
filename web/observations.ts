@@ -130,3 +130,57 @@ export function observations(s: ProjectSnapshot, origins: ReadonlySet<Origin>): 
     || (a.refs[0] && b.refs[0] ? byRef(a.refs[0], b.refs[0]) : 0)
     || (a.title < b.title ? -1 : a.title > b.title ? 1 : 0));
 }
+
+const CONF_WORD: Record<Confidence, string> = { confirmed: 'confirmada', probable: 'probable', ambiguous: 'ambigua' };
+
+/** `A`, `A y B`, `A, B y C`. */
+export function joinList(xs: readonly string[]): string {
+  if (xs.length <= 1) return xs[0] ?? '';
+  return `${xs.slice(0, -1).join(', ')} y ${xs[xs.length - 1]}`;
+}
+
+/**
+ * Qué significa la certeza de la flecha. Las reglas de capas son de VibeChecker: el índice de
+ * Xcode solo confirma a qué tipo apunta un nombre, nunca revisa capas.
+ */
+export function certaintyText(c: Confidence, candidates: readonly string[] = []): { word: string; long: string; short: string } {
+  const word = CONF_WORD[c];
+  if (c === 'confirmed') {
+    return { word, long: 'Confirmada con el índice de Xcode.', short: 'Regla de VibeChecker. Flecha confirmada con el índice de Xcode.' };
+  }
+  if (c === 'probable') {
+    return {
+      word,
+      long: 'Se resolvió por nombre: coincide con un solo tipo del proyecto. El índice que Xcode genera al compilar confirmaría la referencia. La regla de capas siempre la revisa VibeChecker.',
+      short: 'Regla de VibeChecker. La flecha es probable porque el nombre solo coincide con este tipo; con el índice de Xcode quedaría confirmada.',
+    };
+  }
+  const which = candidates.length > 0 ? `${candidates.length} tipos: ${joinList(candidates)}` : 'varios tipos';
+  return {
+    word,
+    long: `El nombre coincide con ${which}. El índice de Xcode diría cuál es.`,
+    short: `Regla de VibeChecker. La flecha es ambigua: el nombre coincide con ${candidates.length > 0 ? `${candidates.length} tipos` : 'varios tipos'}; el índice de Xcode diría cuál es.`,
+  };
+}
+
+/** Carpeta (grupo) más cercana de un nodo: `Sources/Basic/Data`. */
+function folderOf(s: ProjectSnapshot, id: NodeId): string | undefined {
+  const byId = nodesById(s);
+  let cur = byId.get(id);
+  const seen = new Set<NodeId>();
+  while (cur && cur.kind !== 'group' && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    cur = cur.parent === null ? undefined : byId.get(cur.parent);
+  }
+  return cur?.id.startsWith('group:') ? cur.id.slice('group:'.length) : undefined;
+}
+
+/** La regla que se rompe (caja «Regla» de la vista aislada). */
+export function ruleText(s: ProjectSnapshot, o: Observation): string {
+  if (o.kind === 'cycle') return 'Estos tipos se usan entre sí; ninguno se puede probar ni cambiar por separado.';
+  const head = `${o.fromLayer} no puede depender de ${o.toLayer}.`;
+  const layers = [o.fromLayer, o.toLayer].map((n) => s.config.layers.find((l) => l.name === n));
+  if (layers.every((l) => l?.confirmed)) return `${head} Capas definidas en .vibechecker.json.`;
+  const folders = [folderOf(s, o.fromId), folderOf(s, o.toId)].filter((f): f is string => f !== undefined);
+  return folders.length > 0 ? `${head} Capas adivinadas por carpeta: ${joinList(folders)}.` : `${head} Capas adivinadas por carpeta.`;
+}

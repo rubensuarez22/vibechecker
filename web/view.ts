@@ -352,15 +352,15 @@ export function visibleGraph(s: ProjectSnapshot, v: ViewState): { nodes: ViewNod
   return { nodes, edges };
 }
 
-/** % de aristas reales confirmadas entre las visibles (entero 0–100; sin aristas, 100). */
-export function confirmedPercent(edges: ViewEdge[]): number {
+/** % de aristas reales confirmadas entre las visibles (entero 0–100; sin aristas, null: no hay nada que confirmar). */
+export function confirmedPercent(edges: ViewEdge[]): number | null {
   let total = 0;
   let ok = 0;
   for (const e of edges) {
     total += e.count;
     ok += e.confirmedCount ?? (e.confidence === 'confirmed' ? e.count : 0);
   }
-  if (total === 0) return 100;
+  if (total === 0) return null;
   return ok === total ? 100 : Math.floor((ok * 100) / total);
 }
 

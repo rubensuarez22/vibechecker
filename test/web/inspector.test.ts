@@ -176,6 +176,17 @@ describe('barra superior (modelo puro)', () => {
     expect(none.confirmedText).toBe(`${none.percent} % confirmado`);
   });
 
+  it('sin flechas visibles: "— confirmado" (conserva "· N sin resolver")', () => {
+    const empty = { nodes: [], edges: [] };
+    const m = topbarModel(snap, empty);
+    expect(m.percent).toBeNull();
+    expect(m.confirmedText).toBe('— confirmado');
+    const withCalls = visibleGraph({ ...snap, unresolved: [call()] }, allOpen(snap));
+    const u = topbarModel({ ...snap, unresolved: [call()] }, { nodes: withCalls.nodes, edges: [] });
+    expect(u.confirmedText).toBe(`— confirmado · ${u.unresolved} sin resolver`);
+    expect(u.unresolved).toBeGreaterThan(0);
+  });
+
   it('cambios de la sesión y estado en vivo', () => {
     const s: ProjectSnapshot = { ...snap, sessionChanges: { [CVM]: 'modified', [WARM]: 'added', x: 'removed' } };
     expect(topbarModel(s, visibleGraph(s, allOpen(s))).changes).toBe(3);

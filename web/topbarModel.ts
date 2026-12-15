@@ -4,7 +4,8 @@ import type { ProjectSnapshot } from '../src/core/snapshot.js';
 import { confirmedPercent, type ViewEdge, type ViewNode } from './view.js';
 
 export interface TopbarModel {
-  percent: number;
+  /** null sin flechas visibles (se muestra `— confirmado`). */
+  percent: number | null;
   /** Llamadas sin resolver visibles (con el filtro de origen). */
   unresolved: number;
   /** `94 % confirmado · 12 sin resolver` (sin la segunda parte si no hay ninguna). */
@@ -17,7 +18,8 @@ export function topbarModel(s: ProjectSnapshot, g: { nodes: ViewNode[]; edges: V
   const percent = confirmedPercent(g.edges);
   // cada llamada visible cuenta una vez, en su representante visible
   const unresolved = g.nodes.reduce((acc, n) => acc + n.unresolved, 0);
-  const confirmedText = unresolved > 0 ? `${percent} % confirmado · ${unresolved} sin resolver` : `${percent} % confirmado`;
+  const head = percent === null ? '— confirmado' : `${percent} % confirmado`;
+  const confirmedText = unresolved > 0 ? `${head} · ${unresolved} sin resolver` : head;
   return { percent, unresolved, confirmedText, changes: Object.keys(s.sessionChanges).length, exact: exactNotice(s.exact) };
 }
 

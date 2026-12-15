@@ -220,8 +220,9 @@ export function createTopbar(host: HTMLElement, actions: TopbarActions): Topbar 
   const renderStatus = (): void => {
     if (!snapshot) return;
     const m = topbarModel(snapshot, graph);
-    pctText.replaceChildren(h('strong', {}, `${m.percent} %`), m.confirmedText.slice(`${m.percent} %`.length));
-    pctFill.style.width = `${m.percent}%`;
+    const head = m.percent === null ? '—' : `${m.percent} %`;
+    pctText.replaceChildren(h('strong', {}, head), m.confirmedText.slice(head.length));
+    pctFill.style.width = `${m.percent ?? 0}%`;
     const st = liveStatus(m.changes, { connected, paused });
     liveGlyph.textContent = st.glyph;
     liveGlyph.className = st.live ? 'glyph h-ok' : 'glyph h-nodata nodata';

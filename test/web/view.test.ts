@@ -110,6 +110,9 @@ describe('confirmedPercent', () => {
   it('3 confirmadas de 4 -> 75', () => {
     expect(confirmedPercent([edge('1', 'confirmed'), edge('2', 'confirmed'), edge('3', 'confirmed'), edge('4', 'probable')])).toBe(75);
   });
+  it('sin flechas visibles -> null (nunca "100 %" sin nada que confirmar)', () => {
+    expect(confirmedPercent([])).toBeNull();
+  });
 });
 
 describe('llamadas sin resolver en el nodo', () => {

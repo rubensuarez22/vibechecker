@@ -80,10 +80,18 @@ describe('ronda real-app 1: capa app e infrastructure', () => {
     expect(layerOfFolder('Infrastructure')).toBe('data');
     expect(placeFile('Core/Infrastructure/Http.swift', '', cfg)).toMatchObject({ layer: 'data', layerGuessed: true });
   });
-  it('root, compositionroot, composition, di y dependencyinjection son de la capa app', () => {
-    for (const f of ['Root', 'CompositionRoot', 'Composition', 'DI', 'DependencyInjection']) {
-      expect(layerOfFolder(f), f).toBe('app');
-    }
+  it('compositionroot, di y dependencyinjection son de la capa app; root y composition no (fix 1)', () => {
+    for (const f of ['CompositionRoot', 'DI', 'DependencyInjection']) expect(layerOfFolder(f), f).toBe('app');
+    for (const f of ['Root', 'Composition']) expect(layerOfFolder(f), f).toBeNull();
+    // una pantalla raíz o un coordinador raíz no se vuelven app (permitido todo)
+    expect(placeFile('Features/Root/RootView.swift', '', cfg, ['SwiftUI'])).toEqual({
+      groups: ['Features', 'Root'], layer: 'presentation', layerGuessed: true,
+    });
+    expect(placeFile('Presentation/Root/RootView.swift', '', cfg)).toEqual({
+      groups: ['Presentation', 'Root'], layer: 'presentation', layerGuessed: true,
+    });
+    expect(placeFile('Shared/Composition/Assembler.swift', '', cfg).layer).toBeNull();
+    expect(placeFile('App/CompositionRoot/Container.swift', '', cfg).layer).toBe('app');
   });
   it('una carpeta de la capa app solo cuenta si ninguna otra carpeta de la ruta es presentation/domain/data', () => {
     expect(placeFile('App/Features/Checkout/Domain/PlaceOrderUseCase.swift', '', cfg)).toEqual({

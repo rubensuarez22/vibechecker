@@ -23,6 +23,8 @@ export interface ProjectSnapshot {
   branch: string | null;
   config: VibeConfig;
   skippedFiles: { file: string; reason: string }[];
+  /** `.swift` que ningún target compila (sin manifiestos ni dependencias): no se analizan. */
+  excludedSwiftFiles: number;
   /** Nodos de la línea base que ya no existen; parent = ancestro vivo más cercano. */
   ghosts: GraphNode[];
 }
@@ -46,6 +48,7 @@ export interface SnapshotPatch {
   exact: ExactStatus;
   branch: string | null;
   ghosts: GraphNode[];
+  excludedSwiftFiles: number;
   config?: VibeConfig;
   skippedFiles?: { file: string; reason: string }[];
 }
@@ -160,6 +163,7 @@ export function* diffSnapshotsSteps(a: ProjectSnapshot, b: ProjectSnapshot): Ste
     exact: b.exact,
     branch: b.branch,
     ghosts: byId(b.ghosts),
+    excludedSwiftFiles: b.excludedSwiftFiles,
   };
   if (!same(a.config, b.config)) p.config = b.config;
   if (!same(a.skippedFiles, b.skippedFiles)) p.skippedFiles = b.skippedFiles;
@@ -189,6 +193,7 @@ export function applyPatch(a: ProjectSnapshot, p: SnapshotPatch): ProjectSnapsho
     branch: p.branch,
     config: p.config ?? a.config,
     skippedFiles: p.skippedFiles ?? a.skippedFiles,
+    excludedSwiftFiles: p.excludedSwiftFiles,
     ghosts: byId(p.ghosts),
   };
 }
@@ -200,6 +205,7 @@ export function isEmptyPatch(a: ProjectSnapshot, p: SnapshotPatch): boolean {
     && Object.keys(p.metrics).length === 0
     && p.config === undefined && p.skippedFiles === undefined
     && a.branch === p.branch
+    && a.excludedSwiftFiles === p.excludedSwiftFiles
     && same(a.unresolved, p.unresolved)
     && same(a.violations, p.violations)
     && same(a.cycles, p.cycles)

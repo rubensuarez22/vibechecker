@@ -187,6 +187,13 @@ describe('barra superior (modelo puro)', () => {
     expect(u.unresolved).toBeGreaterThan(0);
   });
 
+  it('aviso apagado de archivos Swift fuera de todo target', () => {
+    const g = visibleGraph(snap, allOpen(snap));
+    expect(topbarModel({ ...snap, excludedSwiftFiles: 0 }, g).outside).toBeNull();
+    expect(topbarModel({ ...snap, excludedSwiftFiles: 1 }, g).outside).toBe('1 archivo Swift fuera de todo target');
+    expect(topbarModel({ ...snap, excludedSwiftFiles: 7 }, g).outside).toBe('7 archivos Swift fuera de todo target');
+  });
+
   it('cambios de la sesión y estado en vivo', () => {
     const s: ProjectSnapshot = { ...snap, sessionChanges: { [CVM]: 'modified', [WARM]: 'added', x: 'removed' } };
     expect(topbarModel(s, visibleGraph(s, allOpen(s))).changes).toBe(3);

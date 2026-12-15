@@ -12,6 +12,8 @@ export interface TopbarModel {
   confirmedText: string;
   changes: number;
   exact: { glyph: string; text: string } | null;
+  /** `N archivos Swift fuera de todo target` (apagado), o null si no hay ninguno. */
+  outside: string | null;
 }
 
 export function topbarModel(s: ProjectSnapshot, g: { nodes: ViewNode[]; edges: ViewEdge[] }): TopbarModel {
@@ -20,7 +22,9 @@ export function topbarModel(s: ProjectSnapshot, g: { nodes: ViewNode[]; edges: V
   const unresolved = g.nodes.reduce((acc, n) => acc + n.unresolved, 0);
   const head = percent === null ? '— confirmado' : `${percent} % confirmado`;
   const confirmedText = unresolved > 0 ? `${head} · ${unresolved} sin resolver` : head;
-  return { percent, unresolved, confirmedText, changes: Object.keys(s.sessionChanges).length, exact: exactNotice(s.exact) };
+  const n = s.excludedSwiftFiles ?? 0;
+  const outside = n > 0 ? `${n} ${n === 1 ? 'archivo' : 'archivos'} Swift fuera de todo target` : null;
+  return { percent, unresolved, confirmedText, changes: Object.keys(s.sessionChanges).length, exact: exactNotice(s.exact), outside };
 }
 
 /**

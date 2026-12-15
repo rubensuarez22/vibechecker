@@ -232,6 +232,25 @@ describe('ProjectSession (capa rápida)', () => {
     expect(await readFile(join(root, '.vibechecker.json'), 'utf8')).toBe(bad);
   });
 
+  it('excludedSwiftFiles counts .swift files outside any target and travels in patches', async () => {
+    const root = await copyBasic();
+    const { mkdir } = await import('node:fs/promises');
+    await mkdir(join(root, 'Scripts'));
+    await writeFile(join(root, 'Scripts/gen.swift'), 'let x = 1\n');
+    const s = await open(root);
+    expect(s.snapshot().excludedSwiftFiles).toBe(1); // Package.swift no cuenta
+    const patches: SnapshotPatch[] = [];
+    s.onPatch((p) => patches.push(p));
+    await writeFile(join(root, 'Scripts/more.swift'), 'let y = 2\n');
+    await s.fileChanged('Scripts/more.swift');
+    expect(s.snapshot().excludedSwiftFiles).toBe(2);
+    expect(patches.at(-1)!.excludedSwiftFiles).toBe(2);
+    await unlink(join(root, 'Scripts/gen.swift'));
+    await s.fileChanged('Scripts');
+    expect(s.snapshot().excludedSwiftFiles).toBe(1);
+    expect(patches.at(-1)!.excludedSwiftFiles).toBe(1);
+  });
+
   it('concurrent mutations are serialized and a throwing listener does not break the session', async () => {
     const root = await copyBasic();
     const s = await open(root);

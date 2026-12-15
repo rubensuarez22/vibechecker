@@ -7,7 +7,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { ExactFacts, ExactStatus, FastAnalyzer, FileFacts } from '../lang/analyzer.js';
 import { findIndexStore, type ExactLoadOptions } from '../lang/swift/exactIndex.js';
 import { loadSwiftFast, swiftExact } from '../lang/swift/index.js';
-import { loadTargetMap, type TargetMap } from '../lang/swift/targets.js';
+import { loadTargetMap, outsideTargets, type TargetMap } from '../lang/swift/targets.js';
 import type { Graph, GraphEdge, GraphNode, NodeId, SourceRange, UnresolvedCall } from '../model/graph.js';
 import { edgeId } from '../model/ids.js';
 import { assignFolderToLayer, CONFIG_FILE, defaultConfig, loadConfig, readConfigFile, saveConfig, type VibeConfig } from './config.js';
@@ -61,7 +61,14 @@ interface State {
 interface Baseline { nodes: Map<NodeId, GraphNode>; hashes: Map<NodeId, string> }
 
 /** Entradas de un recálculo, capturadas juntas (los mapas nunca se mutan después). */
-interface Inputs { files: ReadonlyMap<string, FileEntry>; config: VibeConfig; loaded: Loaded | undefined; branch: string | null }
+interface Inputs {
+  files: ReadonlyMap<string, FileEntry>;
+  /** `.swift` fuera de todo target (no se analizan; solo se cuentan). */
+  excluded: ReadonlySet<string>;
+  config: VibeConfig;
+  loaded: Loaded | undefined;
+  branch: string | null;
+}
 /** Un cambio de entradas: si toca el grafo, si pide línea base, cuándo llegó y cómo quedaron. */
 interface Bump { graph: boolean; baseline: boolean; at: number; inputs: Inputs }
 
@@ -134,6 +141,8 @@ export class ProjectSession {
   private readonly branchListeners = new Set<(e: BranchEvent) => void>();
   /** Se reemplaza entero (nunca se muta): una corrida que lo captura ve un lote completo o nada. */
   private files = new Map<string, FileEntry>();
+  /** Igual que `files`: se reemplaza entero junto con él. */
+  private excluded: ReadonlySet<string> = new Set<string>();
   private config: VibeConfig;
   private loaded: Loaded | undefined;
   private branch: string | null = null;
@@ -209,8 +218,10 @@ export class ProjectSession {
     try {
       await s.enqueue(async () => {
         const work = new Map<string, FileEntry>();
-        for (const f of await s.listSwift('')) await s.analyze(f, work);
+        const excluded = new Set<string>();
+        for (const f of await s.listSwift('', excluded)) await s.analyze(f, work);
         s.files = work;
+        s.excluded = excluded;
         s.bump({ graph: true, baseline: true });
       });
       await s.settle();
@@ -254,10 +265,12 @@ export class ProjectSession {
       this.dirty.clear();
       // El lote se prepara aparte y se aplica de una vez, junto con su versión.
       const work = new Map(this.files);
+      const excluded = new Set(this.excluded);
       let changed = false;
-      for (const p of paths) changed = (await this.sync(p, work)) || changed;
+      for (const p of paths) changed = (await this.sync(p, work, excluded)) || changed;
       if (changed) {
         this.files = work;
+        this.excluded = excluded;
         this.bump({ graph: true });
       }
     });
@@ -364,8 +377,8 @@ export class ProjectSession {
 
   // ---------------------------------------------------------------- archivos
 
-  /** .swift dentro de algún target, bajo `rel` (posix, '' = raíz). */
-  private async listSwift(rel: string): Promise<string[]> {
+  /** .swift dentro de algún target, bajo `rel` (posix, '' = raíz). Los de fuera van a `outside`. */
+  private async listSwift(rel: string, outside?: Set<string>): Promise<string[]> {
     const out: string[] = [];
     const walk = async (dir: string): Promise<void> => {
       let entries: Dirent[];
@@ -379,6 +392,7 @@ export class ProjectSession {
         if (ignoredRel(e.name)) continue;
         if (e.isDirectory()) await walk(p);
         else if (e.isFile() && this.wanted(p)) out.push(p);
+        else if (e.isFile() && outside && outsideTargets(this.targets, p)) outside.add(p);
       }
     };
     if (!ignoredRel(rel)) await walk(rel);
@@ -420,25 +434,34 @@ export class ProjectSession {
   }
 
   /** Sincroniza un archivo o carpeta con el disco. Devuelve si algo cambió. */
-  private async sync(rel: string, work: Map<string, FileEntry>): Promise<boolean> {
+  private async sync(rel: string, work: Map<string, FileEntry>, excluded: Set<string>): Promise<boolean> {
     if (ignoredRel(rel)) return false;
     const st = await stat(join(this.root, rel)).catch(() => null);
     let changed = false;
+    // Los `.swift` fuera de todo target bajo `rel` se recalculan; cambiar su número también es un cambio.
+    const under = (f: string): boolean => rel === '' || f === rel || f.startsWith(`${rel}/`);
+    const outsideBefore = new Set([...excluded].filter(under));
+    for (const f of outsideBefore) excluded.delete(f);
+    const outsideChanged = (): boolean => {
+      const now = [...excluded].filter(under);
+      return now.length !== outsideBefore.size || now.some((f) => !outsideBefore.has(f));
+    };
     if (st?.isDirectory()) {
-      const found = await this.listSwift(rel);
+      const found = await this.listSwift(rel, excluded);
       const keep = new Set(found);
       for (const f of [...work.keys()]) {
         if ((rel === '' || f.startsWith(`${rel}/`)) && !keep.has(f)) changed = work.delete(f) || changed;
       }
       for (const f of found) changed = (await this.analyze(f, work, true)) || changed;
-      return changed;
+      return changed || outsideChanged();
     }
-    if (st?.isFile() && this.wanted(rel)) return this.analyze(rel, work);
+    if (st?.isFile() && this.wanted(rel)) return (await this.analyze(rel, work)) || outsideChanged();
+    if (st?.isFile() && outsideTargets(this.targets, rel)) excluded.add(rel);
     // borrado, o ya no cuenta: el archivo y todo lo que hubiera debajo
     for (const f of [...work.keys()]) {
       if (f === rel || f.startsWith(`${rel}/`)) changed = work.delete(f) || changed;
     }
-    return changed;
+    return changed || outsideChanged();
   }
 
   // ---------------------------------------------------------------- cálculo
@@ -530,7 +553,7 @@ export class ProjectSession {
       graph: kind.graph === true,
       baseline: kind.baseline === true,
       at: performance.now(),
-      inputs: { files: this.files, config: this.config, loaded: this.loaded, branch: this.branch },
+      inputs: { files: this.files, excluded: this.excluded, config: this.config, loaded: this.loaded, branch: this.branch },
     });
   }
 
@@ -707,6 +730,7 @@ export class ProjectSession {
       branch,
       config: inp.config,
       skippedFiles,
+      excludedSwiftFiles: inp.excluded.size,
       ghosts,
     });
   }

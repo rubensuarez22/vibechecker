@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import { promisify } from 'node:util';
 import type { Origin } from '../../model/graph.js';
@@ -57,6 +58,59 @@ function layoutMap(root: string): TargetMap {
       if (!spm) return 'production';
       if (rel.startsWith('Sources/')) return 'production';
       if (rel.startsWith('Tests/')) return 'test';
+      return 'excluded';
+    },
+  };
+}
+
+/** Un `.swift` que ningún target compila (no cuenta manifiestos ni dependencias como Pods). */
+export function outsideTargets(map: TargetMap, relFile: string): boolean {
+  const rel = norm(relFile);
+  return rel.endsWith('.swift') && !alwaysExcluded(rel) && map.originOf(rel) === 'excluded';
+}
+
+const NESTED_MAX_DEPTH = 4;
+
+/** Carpetas (relativas, posix) con un `Package.swift` debajo de la raíz, sin la raíz. */
+async function nestedPackages(root: string): Promise<string[]> {
+  const out: string[] = [];
+  const walk = async (rel: string, depth: number): Promise<void> => {
+    let entries;
+    try { entries = await readdir(rel ? join(root, rel) : root, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name.startsWith('.') || EXCLUDED_DIRS.includes(e.name) || e.name.endsWith('.xcodeproj')) continue;
+      const sub = rel ? `${rel}/${e.name}` : e.name;
+      if (existsSync(join(root, sub, 'Package.swift'))) out.push(sub);
+      if (depth < NESTED_MAX_DEPTH) await walk(sub, depth + 1);
+    }
+  };
+  await walk('', 1);
+  return out.sort();
+}
+
+/**
+ * Paquetes locales anidados (p. ej. junto a un .xcodeproj): sus `Sources/` y `Tests/` con las
+ * mismas reglas que un paquete en la raíz, solo para archivos que el mapa base deja fuera.
+ */
+function withNestedPackages(base: TargetMap, root: string, pkgs: string[]): TargetMap {
+  if (pkgs.length === 0) return base;
+  const deepestFirst = [...pkgs].sort((a, b) => b.length - a.length);
+  const roots = new Set(base.sourceRoots);
+  for (const p of pkgs) {
+    for (const top of ['Sources', 'Tests']) for (const t of dirs(join(root, p, top))) roots.add(`${p}/${top}/${t}`);
+  }
+  return {
+    sourceRoots: [...roots].sort(),
+    originOf(relFile) {
+      const o = base.originOf(relFile);
+      if (o !== 'excluded') return o;
+      const rel = norm(relFile);
+      if (alwaysExcluded(rel)) return 'excluded';
+      const pkg = deepestFirst.find((p) => rel.startsWith(`${p}/`));
+      if (pkg === undefined) return 'excluded';
+      const inner = rel.slice(pkg.length + 1);
+      if (inner.startsWith('Sources/')) return 'production';
+      if (inner.startsWith('Tests/')) return 'test';
       return 'excluded';
     },
   };
@@ -150,6 +204,11 @@ function findXcodeproj(root: string): string | null {
 }
 
 export async function loadTargetMap(projectRoot: string): Promise<TargetMap> {
+  const [base, pkgs] = await Promise.all([baseTargetMap(projectRoot), nestedPackages(projectRoot)]);
+  return withNestedPackages(base, projectRoot, pkgs);
+}
+
+async function baseTargetMap(projectRoot: string): Promise<TargetMap> {
   const proj = process.platform === 'darwin' ? findXcodeproj(projectRoot) : null;
   if (proj) {
     try {

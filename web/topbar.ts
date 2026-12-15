@@ -78,9 +78,10 @@ export function createTopbar(host: HTMLElement, actions: TopbarActions): Topbar 
   const exactGlyph = h('span', { class: 'glyph', 'aria-hidden': 'true' });
   const exactLabel = h('span');
   const exact = h('p', { class: 'vc-exact', hidden: true }, exactGlyph, exactLabel);
+  const outside = h('p', { class: 'vc-exact vc-muted', hidden: true });
   const resetStatus = h('span', { class: 'vc-muted vc-action-status', role: 'status' });
   const resetBtn = h('button', { type: 'button', class: 'vc-btn' }, 'Reiniciar línea base');
-  const row2 = h('div', { class: 'vc-row2' }, filters, exact, h('div', { class: 'vc-flex' }), resetStatus, resetBtn);
+  const row2 = h('div', { class: 'vc-row2' }, filters, exact, outside, h('div', { class: 'vc-flex' }), resetStatus, resetBtn);
 
   // --- banner de rama -------------------------------------------------------------------------
   const bannerText = h('p', { class: 'vc-banner-text' });
@@ -234,6 +235,8 @@ export function createTopbar(host: HTMLElement, actions: TopbarActions): Topbar 
       exactGlyph.className = m.exact.glyph === '⧖' ? 'glyph h-stale' : 'glyph h-nodata nodata';
       exactLabel.textContent = ` ${m.exact.text}`;
     } else exact.hidden = true;
+    outside.hidden = m.outside === null;
+    outside.textContent = m.outside ?? '';
   };
 
   return {

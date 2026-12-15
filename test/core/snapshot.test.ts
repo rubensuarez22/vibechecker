@@ -3,7 +3,7 @@ import { assignFolderToLayer, defaultConfig } from '../../src/core/config.js';
 import { findCycles } from '../../src/core/cycles.js';
 import { computeMetrics } from '../../src/core/metrics.js';
 import { layerViolations } from '../../src/core/rules.js';
-import { applyPatch, diffSnapshots, same, type ProjectSnapshot } from '../../src/core/snapshot.js';
+import { applyPatch, diffSnapshots, isEmptyPatch, same, type ProjectSnapshot } from '../../src/core/snapshot.js';
 import type { GraphEdge, GraphNode } from '../../src/model/graph.js';
 import { basicGraph } from '../helpers/basicGraph.js';
 
@@ -25,6 +25,7 @@ async function baseSnapshot(): Promise<ProjectSnapshot> {
     branch: 'main',
     config,
     skippedFiles: [],
+    excludedSwiftFiles: 0,
     ghosts: [],
   };
 }
@@ -78,6 +79,16 @@ describe('diffSnapshots / applyPatch', () => {
     expect(norm(applyPatch(a, p))).toEqual(norm(b));
     // ida y vuelta: también de b a a
     expect(norm(applyPatch(b, diffSnapshots(b, a)))).toEqual(norm(a));
+  });
+
+  it('excludedSwiftFiles travels in the patch and a change is never an empty patch', async () => {
+    const a = await baseSnapshot();
+    const b: ProjectSnapshot = { ...a, excludedSwiftFiles: 3 };
+    const p = diffSnapshots(a, b);
+    expect(p.excludedSwiftFiles).toBe(3);
+    expect(isEmptyPatch(a, p)).toBe(false);
+    expect(applyPatch(a, p).excludedSwiftFiles).toBe(3);
+    expect(isEmptyPatch(a, diffSnapshots(a, a))).toBe(true);
   });
 
   it('survives a JSON round trip (what the WebSocket sends)', async () => {

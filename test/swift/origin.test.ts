@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
 import { debugRanges } from '../../src/lang/swift/debugRegions.js';
-import { loadTargetMap, targetMapFromObjects } from '../../src/lang/swift/targets.js';
+import { loadTargetMap, outsideTargets, targetMapFromObjects } from '../../src/lang/swift/targets.js';
 
 const fxPath = (p: string): string => fileURLToPath(new URL(`../../fixtures/swift/${p}`, import.meta.url));
 const darwin = process.platform === 'darwin';
@@ -130,5 +130,38 @@ describe('loadTargetMap fallback', () => {
       expect(m.originOf('Foo/A.swift')).toBe('production');
       expect(m.originOf('Pods/B.swift')).toBe('excluded');
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('paquetes locales anidados (Package.swift junto al .xcodeproj)', () => {
+  it.skipIf(!darwin)('Sources -> production, Tests -> test, el resto sigue excluido', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vc-nested-'));
+    try {
+      cpSync(fxPath('xcodeproj'), dir, { recursive: true });
+      const pkg = join(dir, 'Packages', 'Core');
+      mkdirSync(join(pkg, 'Sources', 'Core'), { recursive: true });
+      mkdirSync(join(pkg, 'Tests', 'CoreTests'), { recursive: true });
+      mkdirSync(join(pkg, 'Plugins'), { recursive: true });
+      writeFileSync(join(pkg, 'Package.swift'), '// swift-tools-version:5.9\n');
+      const m = await loadTargetMap(dir);
+      expect(m.originOf('Packages/Core/Sources/Core/Model.swift')).toBe('production');
+      expect(m.originOf('Packages/Core/Tests/CoreTests/ModelTests.swift')).toBe('test');
+      expect(m.originOf('Packages/Core/Plugins/Gen.swift')).toBe('excluded');
+      expect(m.originOf('Packages/Core/Package.swift')).toBe('excluded');
+      expect(m.originOf('Demo/Scripts/tool.swift')).toBe('excluded');
+      expect(m.originOf('Demo/Feature/A.swift')).toBe('production');
+      expect(m.sourceRoots).toEqual(expect.arrayContaining(['Packages/Core/Sources/Core', 'Packages/Core/Tests/CoreTests', 'Demo']));
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('outsideTargets', () => {
+  it('solo cuenta .swift fuera de todo target que no sean manifiestos ni dependencias', async () => {
+    const m = await loadTargetMap(fxPath('Basic'));
+    expect(outsideTargets(m, 'Scripts/gen.swift')).toBe(true);
+    expect(outsideTargets(m, 'Package.swift')).toBe(false);
+    expect(outsideTargets(m, 'Pods/X/Y.swift')).toBe(false);
+    expect(outsideTargets(m, 'Sources/Basic/Domain/Order.swift')).toBe(false);
+    expect(outsideTargets(m, 'Scripts/notes.txt')).toBe(false);
   });
 });

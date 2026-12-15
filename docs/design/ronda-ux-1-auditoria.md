@@ -63,3 +63,15 @@ Estos cambios no dependen del concepto que se elija:
   - las casillas de origen pasan a un botón «Filtros»;
   - el aviso de índice va junto al % confirmado.
 - **Salud agrupa lo que no tiene dato:** «◌ Cobertura, CRAP y mutación · sin datos».
+
+## Diferencias con Figma que se mantienen (implementación, 2026-12-15)
+
+Comparado en el navegador (1440 × 900, claro y oscuro) con `19:306` (Observaciones) y `19:3` (Corte) sobre `fixtures/swift/Basic`.
+
+- **Vista aislada, contexto:** en Figma las franjas son columnas altas que también contienen a los vecinos de contexto. En el código, las dos franjas solo encierran al origen y al destino, y los vecinos van arriba y abajo de su columna, fuera de la franja. Un vecino puede pertenecer a otra capa, y meterlo en la franja diría algo falso.
+- **`origen` y `destino`** van dentro del nodo, como su segunda línea, y no debajo de él.
+- **Cambios en la sesión:** la segunda línea dice solo la capa (`Presentation`). La foto no guarda la hora del cambio, así que `hace 2 min` queda fuera.
+- **Línea 1 de un ciclo** en la lista: `Cache ↻ Store`, según la §12.2, en lugar de `Cache y Store se usan entre sí`. La frase larga queda en «Qué» del inspector.
+- **Botones del inspector** a todo lo ancho, como el resto del inspector (§9).
+- **Nota anclada:** si el origen queda fuera de la vista, la nota se ajusta a los bordes del lienzo y la guía sigue llegando a la flecha.
+- **Cápsula de certeza:** las llamadas sin resolver se leen solo con el lector de pantalla, y «N archivos Swift fuera de todo target» pasa al panel de Filtros.

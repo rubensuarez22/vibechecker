@@ -322,12 +322,19 @@ export function* resolveSteps(all: ReadonlyMap<string, FileFacts>, ctx: ResolveC
   };
 
   const supers = new Map<NodeId, NodeId[]>();
+  const computingSupers = new Set<NodeId>(); // guarda contra herencias circulares entre anidados
   const supersOf = (t: NodeId): NodeId[] => {
     let s = supers.get(t);
     if (!s) {
-      // el nombre del supertipo se escribió en el tipo (o en una extensión suya): se ve desde allí
+      if (computingSupers.has(t)) return [];
+      computingSupers.add(t);
+      // el nombre del supertipo se escribió en el tipo (o en una extensión suya): se ve desde allí y
+      // desde lo que su tipo contenedor ve por herencia (`class Fast: Outer { class B: Base {} }`)
       const q = qualifiedOf.get(t) ?? '';
-      s = (inherits.get(t) ?? []).flatMap((name) => typesVisible(name, q).map((x) => x.id));
+      const outer = ancestorsOf(t).find(isType);
+      const inherited = outer === undefined ? undefined : () => inheritedScopes(outer);
+      s = (inherits.get(t) ?? []).flatMap((name) => typesVisible(name, q, inherited).map((x) => x.id));
+      computingSupers.delete(t);
       supers.set(t, s);
     }
     return s;

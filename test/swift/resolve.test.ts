@@ -617,6 +617,24 @@ describe('ronda real-app 1: ámbito de los tipos anidados', () => {
     ]));
   });
 
+  it('un tipo anidado en un subtipo ve por herencia los tipos anidados del supertipo, también para buscar miembros', () => {
+    expect(edgesOf({
+      'Outer.swift': 'class Outer {\n  class Base {\n    func hello() {}\n  }\n}\n',
+      'Fast.swift': 'final class Fast: Outer {\n  final class B: Base {\n    func go() { hello() }\n  }\n}\n',
+    })).toEqual(shape([
+      { from: 'Fast.swift#Fast', to: 'Outer.swift#Outer', kind: 'inherits', confidence: 'probable' },
+      { from: 'Fast.swift#Fast.B', to: 'Outer.swift#Outer.Base', kind: 'inherits', confidence: 'probable' },
+      { from: 'Fast.swift#Fast.B.go()', to: 'Outer.swift#Outer.Base.hello()', kind: 'calls', confidence: 'probable' },
+    ]));
+  });
+
+  it('herencia circular entre tipos anidados: resolve termina', () => {
+    const { edges } = graphOf({
+      'X.swift': 'class X: Y.In {\n  class In: Y {}\n}\nclass Y: X.In {\n  class In: X {}\n}\nstruct U {\n  func f() { _ = In() }\n}\n',
+    });
+    expect(Array.isArray(edges)).toBe(true);
+  });
+
   it('desde fuera, el nombre calificado Panel.State sí resuelve (anotación, init y miembro estático)', () => {
     expect(edgesOf({
       'Panel.swift': PANEL.replace('struct State {}', 'struct State {\n    static func make() -> Int { 0 }\n  }'),

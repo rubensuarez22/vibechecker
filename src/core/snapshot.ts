@@ -13,8 +13,10 @@ export type ChangeKind = 'added' | 'removed' | 'modified';
 export type ProjectKind = 'xcodeproj' | 'xcworkspace' | 'swiftpm' | 'none';
 export interface ProjectInfo {
   kind: ProjectKind;
-  /** Algún target aplicado (pbxproj, Package.swift en la raíz o paquete anidado); si no, los orígenes se adivinan. */
+  /** Targets de la raíz aplicados (pbxproj o Package.swift); si no, los orígenes se adivinan. */
   targets: boolean;
+  /** Sin targets de la raíz, paquetes anidados deciden en su carpeta (fuera de ellos se adivina). */
+  partial: boolean;
 }
 
 export interface ProjectSnapshot {

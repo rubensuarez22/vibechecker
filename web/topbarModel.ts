@@ -16,14 +16,22 @@ export interface TopbarModel {
   outside: string | null;
   /** Aviso apagado sin .xcodeproj/.xcworkspace/Package.swift ni capa exacta, o null. */
   noProject: string | null;
-  /** `targets adivinados` (apagado) sin targets aplicados, salvo que la cápsula ya diga `ni targets`. */
+  /** `targets adivinados` (o `… fuera de los paquetes`), apagado; null si hay targets o la cápsula ya dice `ni targets`. */
   guessedTargets: string | null;
+}
+
+/** Nota de targets adivinados; nada si la cápsula ya dice `ni targets`. */
+function guessedText(p: ProjectInfo | undefined, noProject: string | null): string | null {
+  if (!p || p.targets) return null;
+  if (p.partial) return 'targets adivinados fuera de los paquetes';
+  return noProject?.endsWith('ni targets') ? null : 'targets adivinados';
 }
 
 /** Sin proyecto y sin capa exacta: lo dice, y `ni targets` solo si tampoco hubo targets. */
 function noProjectText(p: ProjectInfo | undefined, e: ExactStatus): string | null {
   if (p?.kind !== 'none' || e.available) return null;
-  return p.targets ? 'sin proyecto Xcode: sin capa exacta' : 'sin proyecto Xcode: sin capa exacta ni targets';
+  // con paquetes locales hay targets en parte: no se dice "ni targets"
+  return p.targets || p.partial ? 'sin proyecto Xcode: sin capa exacta' : 'sin proyecto Xcode: sin capa exacta ni targets';
 }
 
 export function topbarModel(s: ProjectSnapshot, g: { nodes: ViewNode[]; edges: ViewEdge[] }): TopbarModel {
@@ -35,7 +43,7 @@ export function topbarModel(s: ProjectSnapshot, g: { nodes: ViewNode[]; edges: V
   const n = s.excludedSwiftFiles ?? 0;
   const outside = n > 0 ? `${n} ${n === 1 ? 'archivo' : 'archivos'} Swift fuera de todo target` : null;
   const noProject = noProjectText(s.project, s.exact);
-  const guessedTargets = s.project && !s.project.targets && !noProject?.endsWith('ni targets') ? 'targets adivinados' : null;
+  const guessedTargets = guessedText(s.project, noProject);
   return {
     percent, unresolved, confirmedText, changes: Object.keys(s.sessionChanges).length,
     exact: exactNotice(s.exact), outside, noProject, guessedTargets,

@@ -171,7 +171,7 @@ describe('sesión abierta desde la raíz encontrada (integración)', () => {
     const s = await ProjectSession.open(found.root, { watch: false, exact: false });
     sessions.push(s);
     const snap = s.snapshot();
-    expect(snap.project).toEqual({ kind: 'xcodeproj', targets: mac });
+    expect(snap.project).toEqual({ kind: 'xcodeproj', targets: mac, partial: false });
     if (mac) {
       // los targets del pbxproj: pruebas como `test`, el script fuera de todo target
       const origins = Object.fromEntries(snap.nodes.filter((n) => n.kind === 'type' && n.file).map((n) => [n.file!, n.origin]));
@@ -202,14 +202,38 @@ describe('sesión abierta desde la raíz encontrada (integración)', () => {
     });
     const a = await ProjectSession.open(join(t, 'App'), { watch: false, exact: false });
     sessions.push(a);
-    expect(a.snapshot().project).toEqual({ kind: 'none', targets: false });
-    // un paquete anidado da targets aunque la raíz no tenga proyecto
+    expect(a.snapshot().project).toEqual({ kind: 'none', targets: false, partial: false });
+    // un paquete anidado da targets en su carpeta aunque la raíz no tenga proyecto: parcial
     const b = await ProjectSession.open(join(t, 'Root'), { watch: false, exact: false });
     sessions.push(b);
-    expect(b.snapshot().project).toEqual({ kind: 'none', targets: true });
+    expect(b.snapshot().project).toEqual({ kind: 'none', targets: false, partial: true });
     const origin = (f: string) => b.snapshot().nodes.find((n) => n.kind === 'type' && n.file === f)?.origin;
     expect(origin('Pkg/Tests/CoreTests/CTests.swift')).toBe('test');
     expect(origin('Pkg/Sources/Core/C.swift')).toBe('production');
+  });
+
+  it('proyecto una carpeta abajo y paquetes locales: targets parciales y la nota lo dice', async () => {
+    const t = await tmp();
+    const repo = join(t, 'repo');
+    await layout(repo, ['.git', 'MyApp/MyApp.xcodeproj', 'MyApp/MyAppTests', 'MyApp/Feature', 'Packages/Core/Sources/Core', 'Packages/Core/Tests/CoreTests'], {
+      'MyApp/MyAppTests/T.swift': 'struct T {}\n',
+      'MyApp/Feature/F.swift': 'struct F {}\n',
+      'Packages/Core/Package.swift': '// swift-tools-version:5.9\n',
+      'Packages/Core/Sources/Core/C.swift': 'struct C {}\n',
+      'Packages/Core/Tests/CoreTests/CTests.swift': 'struct CTests {}\n',
+    });
+    expect(findProjectRoot(repo, { home: '/nonexistent-home' })).toEqual({ root: repo, kind: 'none' });
+    const s = await ProjectSession.open(repo, { watch: false, exact: false });
+    sessions.push(s);
+    const snap = s.snapshot();
+    const origin = (f: string) => snap.nodes.find((n) => n.kind === 'type' && n.file === f)?.origin;
+    expect(origin('Packages/Core/Tests/CoreTests/CTests.swift')).toBe('test');
+    // fuera de los paquetes se adivina: la prueba de la app cuenta como producción
+    expect(origin('MyApp/MyAppTests/T.swift')).toBe('production');
+    expect(snap.project).toEqual({ kind: 'none', targets: false, partial: true });
+    const m = topbarModel(snap, { nodes: [], edges: [] });
+    expect(m.guessedTargets).toBe('targets adivinados fuera de los paquetes');
+    expect(m.noProject).toBe('sin proyecto Xcode: sin capa exacta');
   });
 
   it.skipIf(!mac)('raíz sin proyecto con DerivedData de un proyecto debajo: capa exacta y sin aviso', async () => {

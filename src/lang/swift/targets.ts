@@ -10,8 +10,10 @@ const run = promisify(execFile);
 export interface TargetMap {
   originOf(relFile: string): Origin | 'excluded';
   sourceRoots: string[];
-  /** Algún target real decide orígenes (pbxproj, Package.swift en la raíz o paquete anidado); si no, se adivinan. */
+  /** Los targets de la raíz (pbxproj o Package.swift) deciden los orígenes; si no, se adivinan. */
   applied: boolean;
+  /** Sin targets en la raíz, paquetes anidados deciden en su carpeta; fuera de ellos se adivina. */
+  partial: boolean;
 }
 
 const EXCLUDED_DIRS = ['Pods', 'Carthage', '.build', 'DerivedData', 'node_modules'];
@@ -55,6 +57,7 @@ function layoutMap(root: string): TargetMap {
   return {
     sourceRoots,
     applied: spm,
+    partial: false,
     originOf(relFile) {
       const rel = norm(relFile);
       if (alwaysExcluded(rel)) return 'excluded';
@@ -106,7 +109,8 @@ function withNestedPackages(base: TargetMap, root: string, pkgs: string[]): Targ
   const inPackage = (rel: string): string | undefined => deepestFirst.find((p) => rel.startsWith(`${p}/`));
   return {
     sourceRoots: [...roots].sort(),
-    applied: true,
+    applied: base.applied,
+    partial: !base.applied,
     originOf(relFile) {
       const rel = norm(relFile);
       const o = base.applied || inPackage(rel) === undefined ? base.originOf(relFile) : 'excluded';
@@ -187,6 +191,7 @@ export function targetMapFromObjects(objects: Record<string, Obj>): TargetMap {
   return {
     sourceRoots: [...sourceRoots].sort(),
     applied: true,
+    partial: false,
     originOf(relFile) {
       const rel = norm(relFile);
       if (alwaysExcluded(rel)) return 'excluded';

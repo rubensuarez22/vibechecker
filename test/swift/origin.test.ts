@@ -169,7 +169,9 @@ describe('loadTargetMap sin proyecto en la raíz', () => {
       expect(m.originOf('Pkg/Sources/Feat/A.swift')).toBe('production');
       expect(m.originOf('Pkg/Plugins/Gen.swift')).toBe('excluded');
       expect(m.originOf('Loose/B.swift')).toBe('production');
-      expect(m.applied).toBe(true);
+      // fuera de los paquetes se sigue adivinando: parcial, no aplicado
+      expect(m.applied).toBe(false);
+      expect(m.partial).toBe(true);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -180,11 +182,13 @@ describe('loadTargetMap sin proyecto en la raíz', () => {
       const m = await loadTargetMap(dir);
       expect(m.originOf('Loose/B.swift')).toBe('production');
       expect(m.applied).toBe(false);
+      expect(m.partial).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   it('con Package.swift en la raíz o un .xcodeproj, los targets se aplican', async () => {
     expect((await loadTargetMap(fxPath('Basic'))).applied).toBe(true);
+    expect((await loadTargetMap(fxPath('Basic'))).partial).toBe(false);
     if (darwin) expect((await loadTargetMap(fxPath('xcodeproj'))).applied).toBe(true);
   });
 });

@@ -335,6 +335,18 @@ describe('mergeExact (sintético)', () => {
       expect(total(g)).toBe(2);
     });
 
+    it('`let r = Other.shared`: un uso y la arista uses se queda (sin llamada que lleve la mención)', async () => {
+      const g = await withStatic([ref(11), read('Other.shared', 11)]);
+      expect(g.edges.get(uses)).toMatchObject({ evidence: { file: A, line: 11 } });
+      expect(total(g)).toBe(1);
+    });
+
+    it('`_ = Other.shared.x` (se lee una propiedad, sin llamada): un uso y la arista uses se queda', async () => {
+      const g = await withStatic([ref(11), read('Other.shared', 11), read('Sub.x', 11)]);
+      expect(g.edges.get(uses)).toMatchObject({ evidence: { file: A, line: 11 } });
+      expect(total(g)).toBe(1);
+    });
+
     it('`Other.shared.g()`: un solo uso (la propiedad estática descuenta la referencia al tipo)', async () => {
       const g = await withStatic([ref(11), read('Other.shared', 11), call('Other.g', 11)]);
       expect(g.edges.has(uses)).toBe(false);

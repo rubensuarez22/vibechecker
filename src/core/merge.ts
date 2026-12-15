@@ -281,17 +281,19 @@ export async function mergeExact(
 
   // Usos estáticos (`T.make()`, `T.shared`): el índice también registra una referencia a T en esa línea.
   // `${from}\0${T}\0${file}\0${line}` -> cuántos. Las llamadas de instancia (`r.load()`) no cuentan.
-  const staticAt = new Map<string, number>();
+  const staticAt = new Map<string, number>(); // llamadas a métodos estáticos de T
+  const staticPropAt = new Map<string, number>(); // referencias a propiedades estáticas de T
   const noteStatic = (o: ExactOccurrence, s: Sym | undefined): void => {
     if (s === undefined || s.parentUsr === undefined) return;
-    const isStatic = (STATIC_METHOD_KINDS.has(s.kind) && o.roles.includes('call'))
-      || (STATIC_PROPERTY_KINDS.has(s.kind) && o.roles.includes('reference'));
-    if (!isStatic) return;
+    const method = STATIC_METHOD_KINDS.has(s.kind) && o.roles.includes('call');
+    const prop = STATIC_PROPERTY_KINDS.has(s.kind) && o.roles.includes('reference');
+    if (!method && !prop) return;
     const t = typeNode.get(s.parentUsr) ?? extType.get(s.parentUsr);
     const from = t === undefined ? undefined : originAt(o.file, o.line, o.containerUsr);
     if (from === undefined) return;
     const k = `${from}\0${t}\0${o.file}\0${o.line}`;
-    staticAt.set(k, (staticAt.get(k) ?? 0) + 1);
+    const m = method ? staticAt : staticPropAt;
+    m.set(k, (m.get(k) ?? 0) + 1);
   };
   for (const o of exact.occurrences) {
     await step();
@@ -346,6 +348,19 @@ export async function mergeExact(
   // evidencia de creates hacia T, o cada uso estático de T, descuenta una de uses hacia T desde el
   // mismo origen en su misma línea. creates subsume a uses en el mismo (from, to).
   const lineKey = (x: GraphEdge['evidence']): string => `${x.file}\0${x.line}`;
+  // Llamadas a miembros de T por (origen, T, línea): con `T.shared.fetch()` la llamada ya lleva la
+  // mención; con `let r = T.shared` o `T.shared.count` no hay otra arista y la referencia se queda.
+  const memberCallsAt = new Map<string, number>();
+  for (const e of exactEdges.values()) {
+    await step();
+    if (e.kind !== 'calls') continue;
+    const t = ownerType(e.to);
+    if (t === undefined) continue;
+    for (const ev of allEvidence(e)) {
+      const k = `${e.from}\0${t}\0${lineKey(ev)}`;
+      memberCallsAt.set(k, (memberCallsAt.get(k) ?? 0) + 1);
+    }
+  }
   for (const [id, e] of exactEdges) {
     await step();
     if (e.kind !== 'uses') continue;
@@ -354,8 +369,11 @@ export async function mergeExact(
     if (c) for (const ev of allEvidence(c)) left.set(lineKey(ev), (left.get(lineKey(ev)) ?? 0) + 1);
     const lines = new Set(allEvidence(e).map(lineKey));
     for (const l of lines) {
-      const n = staticAt.get(`${e.from}\0${e.to}\0${l}`);
-      if (n !== undefined) left.set(l, (left.get(l) ?? 0) + n);
+      const k = `${e.from}\0${e.to}\0${l}`;
+      const methods = staticAt.get(k) ?? 0;
+      // una propiedad estática solo descuenta si una llamada (no estática) a un miembro de T lleva la mención
+      const props = Math.min(staticPropAt.get(k) ?? 0, Math.max(0, (memberCallsAt.get(k) ?? 0) - methods));
+      if (methods + props > 0) left.set(l, (left.get(l) ?? 0) + methods + props);
     }
     if (left.size === 0) continue;
     const all = allEvidence(e);

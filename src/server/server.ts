@@ -147,6 +147,36 @@ export async function startServer(
     }
   }
 
+  /**
+   * Extracto de código para el inspector de una observación: `línea ± context` (context 0..3,
+   * por defecto 1). Solo archivos que aparecen en la foto y que quedan dentro de la raíz.
+   */
+  async function sendSource(res: ServerResponse, params: URLSearchParams, headers: Record<string, string>): Promise<void> {
+    const file = params.get('file') ?? '';
+    const snap = session.snapshot();
+    const root = resolve(snap.root);
+    const abs = resolve(root, file);
+    const known = file !== '' && !isAbsolute(file) && !file.includes('\0') && snap.nodes.some((n) => n.file === file);
+    if (!known || !abs.startsWith(root + sep)) return send(res, 404, { error: 'Archivo desconocido' }, headers);
+    const lineText = params.get('line') ?? '';
+    const ctxText = params.get('context') ?? '1';
+    if (!/^\d+$/.test(lineText) || Number(lineText) < 1 || !/^\d+$/.test(ctxText)) return send(res, 400, { error: 'Línea inválida' }, headers);
+    const line = Number(lineText);
+    const context = Math.min(3, Number(ctxText));
+    let text: string;
+    try {
+      text = await readFile(abs, 'utf8');
+    } catch {
+      return send(res, 404, { error: 'Archivo desconocido' }, headers);
+    }
+    const all = text.split('\n');
+    const from = Math.max(1, line - context);
+    const to = Math.min(all.length, line + context);
+    const lines: { n: number; text: string }[] = [];
+    for (let n = from; n <= to; n++) lines.push({ n, text: (all[n - 1] ?? '').replace(/\r$/, '') });
+    return send(res, 200, { file, lines }, headers);
+  }
+
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
     const urlKey = url.searchParams.get('key');
@@ -160,6 +190,7 @@ export async function startServer(
 
     if (method === 'GET') {
       if (path === '/api/snapshot') return sendSnapshot(res, session, headers);
+      if (path === '/api/source') return sendSource(res, url.searchParams, headers);
       if (path === '/' || path === '/index.html') {
         for (const [k, v] of Object.entries(headers)) res.setHeader(k, v);
         return serveStatic(res, '/index.html');

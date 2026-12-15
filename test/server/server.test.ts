@@ -303,3 +303,38 @@ describe('server with an unreadable config', () => {
     expect(((await res.json()) as { error: string }).error).toContain('.vibechecker.json');
   });
 });
+
+describe('GET /api/source', () => {
+  beforeEach(async () => { await boot(); });
+  const F = 'Sources/Basic/Presentation/CheckoutViewModel.swift';
+  const src = (file: string, rest = '') => fetch(q(`/api/source?file=${encodeURIComponent(file)}${rest}`));
+
+  it('returns line-1..line+1 of a project file', async () => {
+    const res = await src(F, '&line=3');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ file: F, lines: [
+      { n: 2, text: '    let useCase: PlaceOrderUseCase' },
+      { n: 3, text: '    let backdoor = OrderRepository()' },
+      { n: 4, text: '    let caches: [Cache] = []' },
+    ] });
+  });
+  it('requires the key', async () => {
+    expect((await fetch(`${base()}/api/source?file=${encodeURIComponent(F)}&line=3`)).status).toBe(403);
+  });
+  it('refuses files outside the snapshot or the root', async () => {
+    for (const f of ['../secret.txt', '/etc/hosts', 'Package.swift', 'Sources/Basic/../../../secret.txt', '']) {
+      expect((await src(f, '&line=1')).status).toBe(404);
+    }
+  });
+  it('validates line and clamps at the file edges', async () => {
+    expect((await src(F, '&line=0')).status).toBe(400);
+    expect((await src(F, '&line=abc')).status).toBe(400);
+    expect((await src(F)).status).toBe(400);
+    const res = await src(F, '&line=1');
+    expect((await res.json()).lines.map((l: { n: number }) => l.n)).toEqual([1, 2]);
+  });
+  it('context is capped at 3 (7 lines)', async () => {
+    const res = await src(F, '&line=10&context=50');
+    expect((await res.json()).lines).toHaveLength(7);
+  });
+});

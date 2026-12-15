@@ -292,18 +292,54 @@ describe('mergeExact (sintético)', () => {
     const creates = edgeId(id(A, 'Sub.k()'), id(B, 'Other'), 'creates');
     const calls = edgeId(id(A, 'Sub.k()'), id(B, 'Other.g()'), 'calls');
 
-    it('`_ = Other.g()` (referencia al tipo + llamada a su miembro en la misma línea) es un solo uso', async () => {
-      const g = await withOcc([ref(11), call('Other.g', 11)]);
-      expect(g.edges.has(uses)).toBe(false);
-      expect(g.edges.get(calls)).toMatchObject({ evidence: { file: A, line: 11 } });
-      expect(g.edges.get(calls)!.moreEvidence).toBeUndefined();
+    // Miembros estáticos de Other (línea 3 de B): `static func make()` y `static let shared`.
+    const staticSyms = [
+      sym('Other.make', 'make()', 'staticMethod', B, 3, { parentUsr: 'Other' }),
+      sym('Other.shared', 'shared', 'staticProperty', B, 3, { parentUsr: 'Other' }),
+    ];
+    const withStatic = async (extra: ExactOccurrence[]) => {
+      const facts: ExactFacts = { ...freshFacts, symbols: [...symbols, ...staticSyms], occurrences: [...occurrences, ...extra] };
+      const nodes = [...nodesK(), ...nodesB(), n(B, 'Other.make()', 'function', 'function', 3, 3, id(B, 'Other'))];
+      return (await mergeExact(graphOf(nodes), facts, mtimes())).graph;
+    };
+    const makeCalls = edgeId(id(A, 'Sub.k()'), id(B, 'Other.make()'), 'calls');
+    const read = (usr: string, line: number) => occ(usr, A, line, ['reference', 'read', 'containedBy'], k);
+    const total = (g: Graph) => [...g.edges.values()]
+      .filter((e) => e.from === id(A, 'Sub.k()'))
+      .reduce((sum, e) => sum + 1 + (e.moreEvidence?.length ?? 0), 0);
+
+    it('`func f(_ r: Other) { r.g() }`: llamada de instancia, son dos usos y la arista uses se queda', async () => {
+      const g = await withStatic([ref(11), call('Other.g', 11)]);
+      expect(g.edges.get(uses)).toMatchObject({ evidence: { file: A, line: 11 } });
+      expect(g.edges.has(calls)).toBe(true);
+      expect(total(g)).toBe(2);
     });
 
-    it('`let r: Other = Other.g()` son dos usos', async () => {
-      const g = await withOcc([ref(11), ref(11), call('Other.g', 11)]);
+    it('`let x: Other = other.g()`: dos usos', async () => {
+      const g = await withStatic([ref(11), call('Other.g', 11)]);
+      expect(g.edges.get(uses)!.moreEvidence).toBeUndefined();
+      expect(total(g)).toBe(2);
+    });
+
+    it('`Other.make()`: un solo uso (la llamada estática)', async () => {
+      const g = await withStatic([ref(11), call('Other.make', 11)]);
+      expect(g.edges.has(uses)).toBe(false);
+      expect(g.edges.has(makeCalls)).toBe(true);
+      expect(total(g)).toBe(1);
+    });
+
+    it('`let r: Other = Other.make()`: dos usos', async () => {
+      const g = await withStatic([ref(11), ref(11), call('Other.make', 11)]);
       expect(g.edges.get(uses)).toMatchObject({ evidence: { file: A, line: 11 } });
       expect(g.edges.get(uses)!.moreEvidence).toBeUndefined();
-      expect(g.edges.get(calls)!.moreEvidence).toBeUndefined();
+      expect(total(g)).toBe(2);
+    });
+
+    it('`Other.shared.g()`: un solo uso (la propiedad estática descuenta la referencia al tipo)', async () => {
+      const g = await withStatic([ref(11), read('Other.shared', 11), call('Other.g', 11)]);
+      expect(g.edges.has(uses)).toBe(false);
+      expect(g.edges.has(calls)).toBe(true);
+      expect(total(g)).toBe(1);
     });
 
     it('una llamada en otra línea no descuenta la referencia', async () => {

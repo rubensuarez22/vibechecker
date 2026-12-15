@@ -10,6 +10,8 @@ const tick = () => new Promise<void>((r) => setImmediate(r));
 
 const TYPE_KINDS = new Set(['class', 'struct', 'enum', 'protocol', 'union']);
 const FUNCTION_KINDS = new Set(['function', 'instanceMethod', 'classMethod', 'staticMethod', 'conversionFunction']);
+const STATIC_METHOD_KINDS = new Set(['staticMethod', 'classMethod']);
+const STATIC_PROPERTY_KINDS = new Set(['staticProperty', 'classProperty']);
 /** Aristas que son referencias a un tipo (la excepción del tipo movido solo vale para estas). */
 const TYPE_REF_KINDS = new Set<EdgeKind>(['uses', 'creates', 'inherits', 'implements']);
 const PROPERTY_KINDS = new Set(['instanceProperty', 'classProperty', 'staticProperty', 'variable', 'field']);
@@ -277,6 +279,20 @@ export async function mergeExact(
   const callable = (s: Sym | undefined): boolean =>
     s !== undefined && (TYPE_KINDS.has(s.kind) || s.kind === 'constructor' || (FUNCTION_KINDS.has(s.kind) && !isAccessor(s)));
 
+  // Usos estáticos (`T.make()`, `T.shared`): el índice también registra una referencia a T en esa línea.
+  // `${from}\0${T}\0${file}\0${line}` -> cuántos. Las llamadas de instancia (`r.load()`) no cuentan.
+  const staticAt = new Map<string, number>();
+  const noteStatic = (o: ExactOccurrence, s: Sym | undefined): void => {
+    if (s === undefined || s.parentUsr === undefined) return;
+    const isStatic = (STATIC_METHOD_KINDS.has(s.kind) && o.roles.includes('call'))
+      || (STATIC_PROPERTY_KINDS.has(s.kind) && o.roles.includes('reference'));
+    if (!isStatic) return;
+    const t = typeNode.get(s.parentUsr) ?? extType.get(s.parentUsr);
+    const from = t === undefined ? undefined : originAt(o.file, o.line, o.containerUsr);
+    if (from === undefined) return;
+    const k = `${from}\0${t}\0${o.file}\0${o.line}`;
+    staticAt.set(k, (staticAt.get(k) ?? 0) + 1);
+  };
   for (const o of exact.occurrences) {
     await step();
     if (!fresh.has(o.file)) continue;
@@ -300,6 +316,7 @@ export async function mergeExact(
       }
       continue;
     }
+    noteStatic(o, sym);
     if (roles.includes('call')) {
       const called = fnNode.get(o.usr);
       const created = initType.get(o.usr) ?? typeNode.get(o.usr);
@@ -325,27 +342,20 @@ export async function mergeExact(
     }
   }
   // Un uso por mención. El índice deja dos ocurrencias en la misma línea para `Foo()` (el tipo y la
-  // llamada al init) y para `Foo.make()` / `Foo.shared.load()` (el tipo y la llamada al miembro): cada
-  // evidencia de creates hacia T, o de calls hacia un miembro de T, descuenta una de uses hacia T
-  // desde el mismo origen en su misma línea. creates subsume a uses en el mismo (from, to).
-  const callsFrom = new Map<NodeId, GraphEdge[]>();
-  for (const e of exactEdges.values()) {
-    await step();
-    if (e.kind === 'calls') push(callsFrom, e.from, e);
-  }
+  // llamada al init) y para `Foo.make()` / `Foo.shared.load()` (el tipo y el miembro estático): cada
+  // evidencia de creates hacia T, o cada uso estático de T, descuenta una de uses hacia T desde el
+  // mismo origen en su misma línea. creates subsume a uses en el mismo (from, to).
   const lineKey = (x: GraphEdge['evidence']): string => `${x.file}\0${x.line}`;
   for (const [id, e] of exactEdges) {
     await step();
     if (e.kind !== 'uses') continue;
     const c = exactEdges.get(edgeId(e.from, e.to, 'creates'));
     const left = new Map<string, number>();
-    const count = (x: GraphEdge): void => {
-      for (const ev of allEvidence(x)) left.set(lineKey(ev), (left.get(lineKey(ev)) ?? 0) + 1);
-    };
-    if (c) count(c);
-    for (const k of callsFrom.get(e.from) ?? []) {
-      const owner = ownerType(k.to);
-      if (owner === e.to) count(k);
+    if (c) for (const ev of allEvidence(c)) left.set(lineKey(ev), (left.get(lineKey(ev)) ?? 0) + 1);
+    const lines = new Set(allEvidence(e).map(lineKey));
+    for (const l of lines) {
+      const n = staticAt.get(`${e.from}\0${e.to}\0${l}`);
+      if (n !== undefined) left.set(l, (left.get(l) ?? 0) + n);
     }
     if (left.size === 0) continue;
     const all = allEvidence(e);

@@ -694,6 +694,96 @@ describe('mergeExact (tipo movido de archivo después del build)', () => {
     expect(graph.edges.size).toBe(0);
   });
 
+  describe('refutación por línea de evidencia (archivos nunca compilados)', () => {
+    const E = 'Examples/E.swift';
+    const nWide = node(A, 'A', 'type', 'class', 1, 9, 'presentation');
+    const fooB = node(B, 'Foo', 'type', 'struct', 1, 1, 'data');
+    const fooE = node(E, 'Foo', 'type', 'struct', 1, 1, 'data');
+    const base = (occs: ExactOccurrence[], syms: ExactSymbolEx[] = []): ExactFacts => ({
+      symbols: [{ usr: 'sA', name: 'A', kind: 'class', file: A, line: 1 }, ...syms],
+      occurrences: [{ usr: 'sA', file: A, line: 1, roles: ['definition'] }, ...occs],
+      unitDates: new Map([[A, 100], [B, 100]]),
+    });
+    /** Nodo con id calificado y nombre corto (como la capa rápida). */
+    const q = (file: string, qn: string, kind: GraphNode['kind'], sk: GraphNode['symbolKind'], s0: number, e0: number, parent: string | null, layer?: string): GraphNode => {
+      const head = qn.includes('(') ? qn.slice(0, qn.indexOf('(')) : qn;
+      return { ...node(file, qn, kind, sk, s0, e0, layer), name: qn.slice(head.lastIndexOf('.') + 1), parent };
+    };
+    const show = (g: Graph) => [...g.edges.values()].map((x) => `${x.id} ${x.confidence} ${x.awaitingConfirmation ?? false}`).sort();
+
+    it('P8: el índice registró otra ocurrencia (externa) en esa línea: la arista al archivo nunca compilado se refuta', async () => {
+      const logger = node('Examples/L.swift', 'Logger', 'type', 'struct', 1, 1, 'data');
+      const e = fastEdge(nWide.id, logger.id, 2);
+      const fast: Graph = { nodes: new Map([nWide, logger].map((n) => [n.id, n])), edges: new Map([[e.id, e]]), unresolved: [] };
+      const { graph } = await mergeExact(fast, base([{ usr: 's:2os6LoggerV', file: A, line: 2, roles: ['reference'] }]), new Map([[A, 50], ['Examples/L.swift', 10]]));
+      expect(show(graph)).toEqual([]);
+      expect(layerViolations(graph, defaultConfig())).toEqual([]);
+    });
+
+    it('P1: ambigua [B#Foo, E#Foo] con destino nunca indexado y el índice confirma B#Foo en esa línea: solo la confirmada', async () => {
+      const e: GraphEdge = { ...fastEdge(nWide.id, fooE.id, 2), confidence: 'ambiguous', candidates: [fooB.id, fooE.id] };
+      const fast: Graph = { nodes: new Map([nWide, fooB, fooE].map((n) => [n.id, n])), edges: new Map([[e.id, e]]), unresolved: [] };
+      const f = base([{ usr: 'sFoo', file: B, line: 1, roles: ['definition'] }, { usr: 'sFoo', file: A, line: 2, roles: ['reference'] }],
+        [{ usr: 'sFoo', name: 'Foo', kind: 'struct', file: B, line: 1 }]);
+      const { graph } = await mergeExact(fast, f, new Map([[A, 50], [B, 50], [E, 10]]));
+      expect(show(graph)).toEqual([`${edgeId(nWide.id, fooB.id, 'uses')} confirmed false`]);
+      expect(layerViolations(graph, defaultConfig())).toHaveLength(1);
+    });
+
+    it('P5: lo mismo para llamadas', async () => {
+      const run = q(A, 'A.run()', 'function', 'function', 2, 4, nWide.id);
+      const w = node(B, 'W', 'type', 'struct', 1, 3);
+      const wLoad = q(B, 'W.load(_:)', 'function', 'function', 2, 2, w.id);
+      const v = node(E, 'V', 'type', 'struct', 1, 3);
+      const vLoad = q(E, 'V.load(_:)', 'function', 'function', 2, 2, v.id);
+      const e: GraphEdge = { id: edgeId(run.id, vLoad.id, 'calls'), from: run.id, to: vLoad.id, kind: 'calls', confidence: 'ambiguous',
+        candidates: [vLoad.id, wLoad.id], evidence: { file: A, line: 3 } };
+      const fast: Graph = { nodes: new Map([nWide, run, w, wLoad, v, vLoad].map((n) => [n.id, n])), edges: new Map([[e.id, e]]), unresolved: [] };
+      const f = base([
+        { usr: 'sRun', file: A, line: 2, roles: ['definition'] },
+        { usr: 'sW', file: B, line: 1, roles: ['definition'] }, { usr: 'sWload', file: B, line: 2, roles: ['definition'] },
+        { usr: 'sWload', file: A, line: 3, roles: ['call'], containerUsr: 'sRun' },
+      ], [
+        { usr: 'sRun', name: 'run()', kind: 'instanceMethod', file: A, line: 2, parentUsr: 'sA' },
+        { usr: 'sW', name: 'W', kind: 'struct', file: B, line: 1 },
+        { usr: 'sWload', name: 'load(_:)', kind: 'instanceMethod', file: B, line: 2, parentUsr: 'sW' },
+      ]);
+      const { graph } = await mergeExact(fast, f, new Map([[A, 50], [B, 50], [E, 10]]));
+      expect(show(graph)).toEqual([`${edgeId(run.id, wLoad.id, 'calls')} confirmed false`]);
+    });
+
+    it('una referencia a una propiedad del proyecto en la misma línea no refuta (no modela una flecha)', async () => {
+      const e = fastEdge(nWide.id, nT.id, 2);
+      const fast: Graph = { nodes: new Map([nWide, nT].map((n) => [n.id, n])), edges: new Map([[e.id, e]]), unresolved: [] };
+      const f = base([{ usr: 'sProp', file: A, line: 2, roles: ['reference'] }],
+        [{ usr: 'sProp', name: 'items', kind: 'instanceProperty', file: A, line: 1, parentUsr: 'sA' }]);
+      const { graph } = await mergeExact(fast, f, new Map([[A, 50], [Y, 200]]));
+      expect(show(graph)).toEqual([`${e.id} probable true`]);
+    });
+
+    it('P2: el tipo movido es una candidata que no es el destino: la arista queda hacia ella, esperando', async () => {
+      const bT = q(B, 'B.T', 'type', 'struct', 2, 2, null, 'data');
+      const zT = node('Zeta.swift', 'T', 'type', 'struct', 1, 1, 'data');
+      const e: GraphEdge = { ...fastEdge(nWide.id, bT.id, 2), confidence: 'ambiguous', candidates: [bT.id, zT.id] };
+      const fast: Graph = { nodes: new Map([nWide, bT, zT].map((n) => [n.id, n])), edges: new Map([[e.id, e]]), unresolved: [] };
+      const f = base([{ usr: 'sBT', file: B, line: 2, roles: ['definition'] }], [{ usr: 'sBT', name: 'T', kind: 'struct', file: B, line: 2 }]);
+      const { graph } = await mergeExact(fast, f, new Map([[A, 50], [B, 50], ['Zeta.swift', 200]]));
+      const kept = [...graph.edges.values()];
+      expect(kept).toEqual([{ id: edgeId(nWide.id, zT.id, 'uses'), from: nWide.id, to: zT.id, kind: 'uses', confidence: 'probable',
+        evidence: { file: A, line: 2 }, awaitingConfirmation: true }]);
+    });
+
+    it('línea con dos referencias (una resuelta, otra al tipo movido): se refuta; vuelve con el próximo build', async () => {
+      const e = fastEdge(nWide.id, nT.id, 2);
+      const e2 = fastEdge(nWide.id, fooB.id, 2);
+      const fast: Graph = { nodes: new Map([nWide, nT, fooB].map((n) => [n.id, n])), edges: new Map([[e.id, e], [e2.id, e2]]), unresolved: [] };
+      const f = base([{ usr: 'sFoo', file: B, line: 1, roles: ['definition'] }, { usr: 'sFoo', file: A, line: 2, roles: ['reference'] }],
+        [{ usr: 'sFoo', name: 'Foo', kind: 'struct', file: B, line: 1 }]);
+      const { graph } = await mergeExact(fast, f, new Map([[A, 50], [B, 50], [Y, 200]]));
+      expect(show(graph)).toEqual([`${e2.id} confirmed false`]);
+    });
+  });
+
   it('una llamada sin resolver en la línea de una ocurrencia pendiente se conserva esperando confirmación', async () => {
     const u = { from: nA.id, kind: 'uses' as const, name: 'T', candidateCount: 9, candidateLayers: ['data'], evidence: { file: A, line: 2 } };
     const other = { ...u, name: 'Z', evidence: { file: A, line: 4 } };

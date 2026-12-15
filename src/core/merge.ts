@@ -2,7 +2,7 @@
 import type { ExactFacts, ExactOccurrence, ExactStatus, ExactSymbol } from '../lang/analyzer.js';
 import type { EdgeKind, Graph, GraphEdge, GraphNode, NodeId } from '../model/graph.js';
 import { edgeId, nodeId } from '../model/ids.js';
-import { absorbEvidence, byEvidence } from '../model/evidence.js';
+import { absorbEvidence, allEvidence, byEvidence } from '../model/evidence.js';
 
 /** Cada cuántos elementos se cede el bucle de eventos (nunca bloquear > 50 ms). */
 const BATCH = 2000;
@@ -324,25 +324,50 @@ export async function mergeExact(
       if (from !== undefined) add(from, t, 'uses', o);
     }
   }
-  // creates subsume a uses en el mismo (from, to)
+  // Un uso por mención. El índice deja dos ocurrencias en la misma línea para `Foo()` (el tipo y la
+  // llamada al init) y para `Foo.make()` / `Foo.shared.load()` (el tipo y la llamada al miembro): cada
+  // evidencia de creates hacia T, o de calls hacia un miembro de T, descuenta una de uses hacia T
+  // desde el mismo origen en su misma línea. creates subsume a uses en el mismo (from, to).
+  const callsFrom = new Map<NodeId, GraphEdge[]>();
+  for (const e of exactEdges.values()) {
+    await step();
+    if (e.kind === 'calls') push(callsFrom, e.from, e);
+  }
+  const lineKey = (x: GraphEdge['evidence']): string => `${x.file}\0${x.line}`;
   for (const [id, e] of exactEdges) {
+    await step();
     if (e.kind !== 'uses') continue;
     const c = exactEdges.get(edgeId(e.from, e.to, 'creates'));
-    if (!c) continue;
-    // `Foo()` deja en el índice dos ocurrencias en la misma línea (el tipo y la llamada al init): es un
-    // solo uso. Cada evidencia de creates descuenta una de uses en su misma línea.
     const left = new Map<string, number>();
-    for (const x of [c.evidence, ...(c.moreEvidence ?? [])]) left.set(`${x.file}\0${x.line}`, (left.get(`${x.file}\0${x.line}`) ?? 0) + 1);
-    const rest = [e.evidence, ...(e.moreEvidence ?? [])].filter((x) => {
-      const k = `${x.file}\0${x.line}`;
-      const n = left.get(k) ?? 0;
-      if (n > 0) { left.set(k, n - 1); return false; }
+    const count = (x: GraphEdge): void => {
+      for (const ev of allEvidence(x)) left.set(lineKey(ev), (left.get(lineKey(ev)) ?? 0) + 1);
+    };
+    if (c) count(c);
+    for (const k of callsFrom.get(e.from) ?? []) {
+      const owner = ownerType(k.to);
+      if (owner === e.to) count(k);
+    }
+    if (left.size === 0) continue;
+    const all = allEvidence(e);
+    const rest = all.filter((x) => {
+      const n = left.get(lineKey(x)) ?? 0;
+      if (n > 0) { left.set(lineKey(x), n - 1); return false; }
       return true;
     });
-    if (rest.length > 0) absorbEvidence(c, { ...e, evidence: rest[0]!, moreEvidence: rest.slice(1) });
-    exactEdges.delete(id);
+    if (c) {
+      if (rest.length > 0) absorbEvidence(c, { ...e, evidence: rest[0]!, moreEvidence: rest.slice(1) });
+      exactEdges.delete(id);
+    } else if (rest.length === 0) {
+      exactEdges.delete(id);
+    } else if (rest.length < all.length) {
+      e.evidence = rest[0]!;
+      if (rest.length > 1) e.moreEvidence = rest.slice(1); else delete e.moreEvidence;
+    }
   }
-  for (const e of exactEdges.values()) e.moreEvidence?.sort(byEvidence);
+  for (const e of exactEdges.values()) {
+    await step();
+    e.moreEvidence?.sort(byEvidence);
+  }
 
   // ---- grafo resultante
   const edges = new Map<string, GraphEdge>();

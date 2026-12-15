@@ -278,6 +278,66 @@ describe('mergeExact (sintético)', () => {
     expect(graph.edges.get(edgeId(id(A, 'Sub.f()'), id(B, 'Other.g()'), 'calls'))!.moreEvidence).toEqual([{ file: A, line: 9 }]);
   });
 
+  describe('fix 1 ronda real-app 1: un uso por mención con la capa exacta', () => {
+    // Sub.k() ocupa las líneas 11-12 para poder poner usos en dos líneas del mismo origen.
+    const nodesK = () => [...nodesA.filter((x) => x.id !== id(A, 'Sub.k()')), n(A, 'Sub.k()', 'function', 'function', 11, 12, id(A, 'Sub'), 11)];
+    const k = { containerUsr: 'Sub.k' };
+    const ref = (line: number) => occ('Other', A, line, ['reference', 'containedBy'], k);
+    const call = (usr: string, line: number) => occ(usr, A, line, ['reference', 'call', 'calledBy', 'containedBy'], k);
+    const withOcc = async (extra: ExactOccurrence[]) => {
+      const facts: ExactFacts = { ...freshFacts, occurrences: [...occurrences, ...extra] };
+      return (await mergeExact(graphOf([...nodesK(), ...nodesB()]), facts, mtimes())).graph;
+    };
+    const uses = edgeId(id(A, 'Sub.k()'), id(B, 'Other'), 'uses');
+    const creates = edgeId(id(A, 'Sub.k()'), id(B, 'Other'), 'creates');
+    const calls = edgeId(id(A, 'Sub.k()'), id(B, 'Other.g()'), 'calls');
+
+    it('`_ = Other.g()` (referencia al tipo + llamada a su miembro en la misma línea) es un solo uso', async () => {
+      const g = await withOcc([ref(11), call('Other.g', 11)]);
+      expect(g.edges.has(uses)).toBe(false);
+      expect(g.edges.get(calls)).toMatchObject({ evidence: { file: A, line: 11 } });
+      expect(g.edges.get(calls)!.moreEvidence).toBeUndefined();
+    });
+
+    it('`let r: Other = Other.g()` son dos usos', async () => {
+      const g = await withOcc([ref(11), ref(11), call('Other.g', 11)]);
+      expect(g.edges.get(uses)).toMatchObject({ evidence: { file: A, line: 11 } });
+      expect(g.edges.get(uses)!.moreEvidence).toBeUndefined();
+      expect(g.edges.get(calls)!.moreEvidence).toBeUndefined();
+    });
+
+    it('una llamada en otra línea no descuenta la referencia', async () => {
+      const g = await withOcc([ref(12), call('Other.g', 11)]);
+      expect(g.edges.get(uses)).toMatchObject({ evidence: { file: A, line: 12 } });
+    });
+
+    it('un uses en otra línea que el creates se suma a creates, sin descontarse', async () => {
+      const g = await withOcc([ref(11), call('Other.init', 11), ref(12)]);
+      expect(g.edges.has(uses)).toBe(false);
+      expect(g.edges.get(creates)).toMatchObject({ evidence: { file: A, line: 11 }, moreEvidence: [{ file: A, line: 12 }] });
+    });
+
+    it('`[Other(), Other()]` son dos usos', async () => {
+      const g = await withOcc([ref(11), call('Other.init', 11), ref(11), call('Other.init', 11)]);
+      expect(g.edges.has(uses)).toBe(false);
+      expect(g.edges.get(creates)).toMatchObject({ evidence: { file: A, line: 11 }, moreEvidence: [{ file: A, line: 11 }] });
+    });
+
+    it('referencias repetidas sin creates: todas cuentan y moreEvidence sale ordenada', async () => {
+      const g = await withOcc([ref(12), ref(11), ref(12)]);
+      expect(g.edges.get(uses)).toMatchObject({ evidence: { file: A, line: 12 }, moreEvidence: [{ file: A, line: 11 }, { file: A, line: 12 }] });
+    });
+
+    it('una arista esperando confirmación (archivo no fresco) conserva el moreEvidence de la capa rápida', async () => {
+      const more = [{ file: A, line: 9 }, { file: A, line: 9 }];
+      const fast = fastEdges.map((x) => (x.id === edgeId(id(A, 'Sub.f()'), id(A, 'Sub.helper()'), 'calls') ? { ...x, moreEvidence: more } : x));
+      const { graph } = await mergeExact(graphOf([...nodesA, ...nodesB()], fast), freshFacts, mtimes(T0 + 5));
+      const e = graph.edges.get(edgeId(id(A, 'Sub.f()'), id(A, 'Sub.helper()'), 'calls'))!;
+      expect(e.awaitingConfirmation).toBe(true);
+      expect(e.moreEvidence).toEqual(more);
+    });
+  });
+
   it('referencias a propiedades y getters implícitos no generan aristas', async () => {
     const { graph } = await mergeExact(graphOf([...nodesA, ...nodesB()]), freshFacts, mtimes());
     expect([...graph.edges.values()].some((x) => x.to === id(A, 'Sub.x') || x.to === id(A, 'Sub.other'))).toBe(false);

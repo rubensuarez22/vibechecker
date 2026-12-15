@@ -16,6 +16,8 @@ export interface TopbarModel {
   outside: string | null;
   /** Aviso apagado sin .xcodeproj/.xcworkspace/Package.swift ni capa exacta, o null. */
   noProject: string | null;
+  /** `targets adivinados` (apagado) sin targets aplicados, salvo que la cápsula ya diga `ni targets`. */
+  guessedTargets: string | null;
 }
 
 /** Sin proyecto y sin capa exacta: lo dice, y `ni targets` solo si tampoco hubo targets. */
@@ -33,7 +35,11 @@ export function topbarModel(s: ProjectSnapshot, g: { nodes: ViewNode[]; edges: V
   const n = s.excludedSwiftFiles ?? 0;
   const outside = n > 0 ? `${n} ${n === 1 ? 'archivo' : 'archivos'} Swift fuera de todo target` : null;
   const noProject = noProjectText(s.project, s.exact);
-  return { percent, unresolved, confirmedText, changes: Object.keys(s.sessionChanges).length, exact: exactNotice(s.exact), outside, noProject };
+  const guessedTargets = s.project && !s.project.targets && !noProject?.endsWith('ni targets') ? 'targets adivinados' : null;
+  return {
+    percent, unresolved, confirmedText, changes: Object.keys(s.sessionChanges).length,
+    exact: exactNotice(s.exact), outside, noProject, guessedTargets,
+  };
 }
 
 /**

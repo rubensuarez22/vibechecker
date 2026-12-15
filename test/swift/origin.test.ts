@@ -155,6 +155,40 @@ describe('paquetes locales anidados (Package.swift junto al .xcodeproj)', () => 
   });
 });
 
+describe('loadTargetMap sin proyecto en la raíz', () => {
+  it('un paquete anidado decide el origen de sus archivos; lo demás queda adivinado como producción', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vc-nested-'));
+    try {
+      mkdirSync(join(dir, 'Pkg', 'Sources', 'Feat'), { recursive: true });
+      mkdirSync(join(dir, 'Pkg', 'Tests', 'FeatTests'), { recursive: true });
+      mkdirSync(join(dir, 'Pkg', 'Plugins'), { recursive: true });
+      mkdirSync(join(dir, 'Loose'), { recursive: true });
+      writeFileSync(join(dir, 'Pkg', 'Package.swift'), '// swift-tools-version:5.9\n');
+      const m = await loadTargetMap(dir);
+      expect(m.originOf('Pkg/Tests/FeatTests/A.swift')).toBe('test');
+      expect(m.originOf('Pkg/Sources/Feat/A.swift')).toBe('production');
+      expect(m.originOf('Pkg/Plugins/Gen.swift')).toBe('excluded');
+      expect(m.originOf('Loose/B.swift')).toBe('production');
+      expect(m.applied).toBe(true);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('sin proyecto ni paquetes: ningún target aplicado', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vc-loose-'));
+    try {
+      mkdirSync(join(dir, 'Loose'), { recursive: true });
+      const m = await loadTargetMap(dir);
+      expect(m.originOf('Loose/B.swift')).toBe('production');
+      expect(m.applied).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('con Package.swift en la raíz o un .xcodeproj, los targets se aplican', async () => {
+    expect((await loadTargetMap(fxPath('Basic'))).applied).toBe(true);
+    if (darwin) expect((await loadTargetMap(fxPath('xcodeproj'))).applied).toBe(true);
+  });
+});
+
 describe('outsideTargets', () => {
   it('solo cuenta .swift fuera de todo target que no sean manifiestos ni dependencias', async () => {
     const m = await loadTargetMap(fxPath('Basic'));

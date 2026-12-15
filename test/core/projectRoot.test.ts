@@ -194,10 +194,11 @@ describe('sesión abierta desde la raíz encontrada (integración)', () => {
 
   it('sin proyecto: la foto dice kind "none" y si hubo targets', async () => {
     const t = await tmp();
-    await layout(t, ['App', 'Root/Pkg/Sources/Core'], {
+    await layout(t, ['App', 'Root/Pkg/Sources/Core', 'Root/Pkg/Tests/CoreTests'], {
       'App/A.swift': 'struct A {}\n',
       'Root/Pkg/Package.swift': '// swift-tools-version:5.9\n',
       'Root/Pkg/Sources/Core/C.swift': 'struct C {}\n',
+      'Root/Pkg/Tests/CoreTests/CTests.swift': 'struct CTests {}\n',
     });
     const a = await ProjectSession.open(join(t, 'App'), { watch: false, exact: false });
     sessions.push(a);
@@ -206,6 +207,9 @@ describe('sesión abierta desde la raíz encontrada (integración)', () => {
     const b = await ProjectSession.open(join(t, 'Root'), { watch: false, exact: false });
     sessions.push(b);
     expect(b.snapshot().project).toEqual({ kind: 'none', targets: true });
+    const origin = (f: string) => b.snapshot().nodes.find((n) => n.kind === 'type' && n.file === f)?.origin;
+    expect(origin('Pkg/Tests/CoreTests/CTests.swift')).toBe('test');
+    expect(origin('Pkg/Sources/Core/C.swift')).toBe('production');
   });
 
   it.skipIf(!mac)('raíz sin proyecto con DerivedData de un proyecto debajo: capa exacta y sin aviso', async () => {

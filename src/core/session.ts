@@ -217,7 +217,7 @@ export class ProjectSession {
       maxStaleMs: opts.timing?.maxStaleMs ?? MAX_STALE_MS,
     });
     s.branch = await readBranch(head);
-    s.project = { kind: projectKindAt(abs), targets: targets.sourceRoots.length > 0 };
+    s.project = { kind: projectKindAt(abs), targets: targets.applied };
     const ready = s.watching ? s.startWatchers() : Promise.resolve();
     try {
       await s.enqueue(async () => {

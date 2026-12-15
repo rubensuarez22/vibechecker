@@ -10,6 +10,8 @@ const run = promisify(execFile);
 export interface TargetMap {
   originOf(relFile: string): Origin | 'excluded';
   sourceRoots: string[];
+  /** Algún target real decide orígenes (pbxproj, Package.swift en la raíz o paquete anidado); si no, se adivinan. */
+  applied: boolean;
 }
 
 const EXCLUDED_DIRS = ['Pods', 'Carthage', '.build', 'DerivedData', 'node_modules'];
@@ -52,6 +54,7 @@ function layoutMap(root: string): TargetMap {
   }
   return {
     sourceRoots,
+    applied: spm,
     originOf(relFile) {
       const rel = norm(relFile);
       if (alwaysExcluded(rel)) return 'excluded';
@@ -90,7 +93,8 @@ async function nestedPackages(root: string): Promise<string[]> {
 
 /**
  * Paquetes locales anidados (p. ej. junto a un .xcodeproj): sus `Sources/` y `Tests/` con las
- * mismas reglas que un paquete en la raíz, solo para archivos que el mapa base deja fuera.
+ * mismas reglas que un paquete en la raíz, para archivos que el mapa base deja fuera. Si el mapa
+ * base solo adivina (sin proyecto ni Package.swift en la raíz), el paquete decide en su carpeta.
  */
 function withNestedPackages(base: TargetMap, root: string, pkgs: string[]): TargetMap {
   if (pkgs.length === 0) return base;
@@ -99,14 +103,16 @@ function withNestedPackages(base: TargetMap, root: string, pkgs: string[]): Targ
   for (const p of pkgs) {
     for (const top of ['Sources', 'Tests']) for (const t of dirs(join(root, p, top))) roots.add(`${p}/${top}/${t}`);
   }
+  const inPackage = (rel: string): string | undefined => deepestFirst.find((p) => rel.startsWith(`${p}/`));
   return {
     sourceRoots: [...roots].sort(),
+    applied: true,
     originOf(relFile) {
-      const o = base.originOf(relFile);
-      if (o !== 'excluded') return o;
       const rel = norm(relFile);
+      const o = base.applied || inPackage(rel) === undefined ? base.originOf(relFile) : 'excluded';
+      if (o !== 'excluded') return o;
       if (alwaysExcluded(rel)) return 'excluded';
-      const pkg = deepestFirst.find((p) => rel.startsWith(`${p}/`));
+      const pkg = inPackage(rel);
       if (pkg === undefined) return 'excluded';
       const inner = rel.slice(pkg.length + 1);
       if (inner.startsWith('Sources/')) return 'production';
@@ -180,6 +186,7 @@ export function targetMapFromObjects(objects: Record<string, Obj>): TargetMap {
 
   return {
     sourceRoots: [...sourceRoots].sort(),
+    applied: true,
     originOf(relFile) {
       const rel = norm(relFile);
       if (alwaysExcluded(rel)) return 'excluded';

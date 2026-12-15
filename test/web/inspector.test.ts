@@ -209,6 +209,22 @@ describe('barra superior (modelo puro)', () => {
     expect(m({ kind: 'swiftpm', targets: true })).toBeNull();
   });
 
+  it('nota apagada "targets adivinados" sin targets aplicados, sin repetir el "ni targets" de la cápsula', () => {
+    const g = visibleGraph(snap, allOpen(snap));
+    const off = { available: false, reason: 'No se encontró el índice', indexedFiles: 0, staleFiles: 0 };
+    const on = { available: true, indexedFiles: 3, staleFiles: 0 };
+    const m = (project: ProjectSnapshot['project'], exact = off) => topbarModel({ ...snap, project, exact }, g).guessedTargets;
+    // la capa exacta funciona pero los targets se adivinan
+    expect(m({ kind: 'none', targets: false }, on)).toBe('targets adivinados');
+    // la cápsula ya dice "ni targets"
+    expect(m({ kind: 'none', targets: false }, off)).toBeNull();
+    expect(m({ kind: 'none', targets: true }, on)).toBeNull();
+    expect(m({ kind: 'none', targets: true }, off)).toBeNull();
+    expect(m({ kind: 'xcodeproj', targets: true }, on)).toBeNull();
+    // un .xcworkspace sin .xcodeproj al lado: hay proyecto pero los targets se adivinan
+    expect(m({ kind: 'xcworkspace', targets: false }, off)).toBe('targets adivinados');
+  });
+
   it('cambios de la sesión y estado en vivo', () => {
     const s: ProjectSnapshot = { ...snap, sessionChanges: { [CVM]: 'modified', [WARM]: 'added', x: 'removed' } };
     expect(topbarModel(s, visibleGraph(s, allOpen(s))).changes).toBe(3);

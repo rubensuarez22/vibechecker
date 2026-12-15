@@ -78,9 +78,10 @@ export function createTopbar(host: HTMLElement, actions: TopbarActions): Topbar 
   });
   const currentOrigins = (): Set<Origin> => new Set<Origin>(['production', ...boxes.filter((b) => b.cb.checked).map((b) => b.origin)]);
   const outside = h('p', { class: 'vc-muted small', hidden: true });
+  const guessed = h('p', { class: 'vc-muted small', hidden: true });
   const filtersPanel = h('div', { class: 'vc-popover', id: 'vc-filters', role: 'dialog', 'aria-label': 'Filtros', hidden: true },
     h('fieldset', { class: 'vc-filters' }, h('legend', { class: 'vc-muted' }, 'Mostrar también'), ...boxes.map((b) => b.el)),
-    outside);
+    outside, guessed);
   const filtersBtn = h('button', {
     type: 'button', class: 'vc-btn', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', 'aria-controls': 'vc-filters',
   }, filtersLabel(new Set(['production'])));
@@ -247,9 +248,12 @@ export function createTopbar(host: HTMLElement, actions: TopbarActions): Topbar 
     liveLabel.textContent = st.live ? 'En vivo' : st.text;
     live.title = st.text;
     live.classList.toggle('vc-muted', !st.live);
-    pct.title = m.noProject ?? (m.exact ? m.exact.text : '');
+    // la cápsula es una sola fila: «targets adivinados» va en su descripción y junto a los Filtros
+    pct.title = [m.noProject ?? m.exact?.text, m.guessedTargets].filter(Boolean).join(' · ');
     outside.hidden = m.outside === null;
     outside.textContent = m.outside ?? '';
+    guessed.hidden = m.guessedTargets === null;
+    guessed.textContent = m.guessedTargets ?? '';
   };
 
   return {

@@ -157,3 +157,29 @@ describe('focusNote', () => {
     expect(focusNote(observations(snap, new Set(['production'])), [['nope']])).toBeNull();
   });
 });
+
+describe('isolatedScene de una llamada sin resolver', () => {
+  let session: ProjectSession;
+  let snap: ProjectSnapshot;
+  beforeAll(async () => {
+    session = await ProjectSession.open(BASIC, { watch: false, exact: false });
+    snap = session.snapshot();
+  });
+  afterAll(async () => { await session.close(); });
+
+  it('the target is a placeholder named after the call, and every scene id is unique', () => {
+    const base = observations(snap, new Set(['production']))[1]!;
+    const o = {
+      ...base, id: 'unresolved:x', kind: 'unresolved-layer' as const, toId: base.fromId, toName: 'load()', verb: 'llama a',
+      refs: [{ file: base.refs[0]!.file, line: 9 }],
+    };
+    const sc = isolatedScene(snap, o, isolatedView(snap, o, new Set(['production'])), 1, 1);
+    const ids = sc.nodes.map((n) => n.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(new Set(sc.edges.map((e) => e.id)).size).toBe(sc.edges.length);
+    const target = sc.nodes.find((n) => n.role === 'target')!;
+    expect(target.id).not.toBe(base.fromId);
+    expect(target.name).toBe('load()');
+    expect(sc.edges.find((e) => e.role === 'observation')).toMatchObject({ from: base.fromId, to: target.id, sourceLabel: 'llama a · línea 9' });
+  });
+});

@@ -798,7 +798,18 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
   };
   const textWidth = (el: HTMLElement): number => Math.max(0, ...Array.from(el.children).map((c) => (c as HTMLElement).scrollWidth));
 
+  /** Al cambiar de vista no sigue nada en marcha: ni la animación ni el zoom semántico pendiente. */
+  const stopMotion = (): void => {
+    cy.stop();
+    if (zoomTimer !== undefined) clearTimeout(zoomTimer);
+    if (reframeTimer !== undefined) clearTimeout(reframeTimer);
+    zoomTimer = undefined;
+    reframeTimer = undefined;
+    programmatic = false;
+  };
+
   const showIsolated = (scene: IsolatedScene): void => {
+    stopMotion();
     if (!iso) {
       savedView = { zoom: cy.zoom(), pan: { ...cy.pan() } };
       cy.elements().addClass('vc-off');
@@ -821,6 +832,7 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
         });
       });
       scene.nodes.forEach((n, i) => {
+        if (cy.getElementById(`iso:${n.id}`).nonempty()) return; // defensa: un id repetido haría fallar el lote
         const w = Math.max(TYPE_MIN_W, textWidth(nodeEls[i]!) + 24);
         cy.add({
           group: 'nodes',
@@ -832,6 +844,7 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
         });
       });
       for (const e of scene.edges) {
+        if (cy.getElementById(e.id).nonempty()) continue;
         cy.add({
           group: 'edges',
           data: {
@@ -855,6 +868,7 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
 
   const showFull = (): void => {
     if (!iso) return;
+    stopMotion();
     iso = null;
     clearIso();
     cy.elements('.vc-off').removeClass('vc-off');
@@ -925,6 +939,7 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
   // --- zoom semántico ----------------------------------------------------------------------
   let zoomTimer: ReturnType<typeof setTimeout> | undefined;
   const onZoomSettled = (): void => {
+    if (iso) return;
     const z = cy.zoom();
     const vw = cy.width();
     const vh = cy.height();

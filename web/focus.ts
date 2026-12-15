@@ -111,7 +111,9 @@ export function isolatedView(s: ProjectSnapshot, o: Observation, origins: Readon
     };
   }
 
-  const core = new Set([o.fromId, o.toId]);
+  // una llamada sin resolver no tiene tipo de destino: el destino es un hueco con el nombre de la llamada
+  const target = o.kind === 'unresolved-layer' || o.toId === o.fromId ? `?:${o.id}` : o.toId;
+  const core = new Set([o.fromId, target]);
   const neighbours = (side: NodeId): NodeId[] => {
     const count = new Map<NodeId, number>();
     for (const t of typeEdges.values()) {
@@ -124,22 +126,24 @@ export function isolatedView(s: ProjectSnapshot, o: Observation, origins: Readon
       .slice(0, CONTEXT_PER_SIDE)
       .map(([id]) => id);
   };
-  const context = [...new Set([...neighbours(o.fromId), ...neighbours(o.toId)])];
+  const context = [...new Set([...neighbours(o.fromId), ...(target === o.toId ? neighbours(o.toId) : [])])];
   const keep = new Set([...core, ...context]);
-  const obsKey = `${o.fromId}->${o.toId}`;
+  const obsKey = `${o.fromId}->${target}`;
+  const edges = [...typeEdges.entries()]
+    .filter(([, t]) => keep.has(t.from) && keep.has(t.to))
+    .map(([k, t]) => ({ ...t, role: k === obsKey ? 'observation' as const : 'context' as const }));
+  if (target !== o.toId) edges.push({ from: o.fromId, to: target, edgeIds: [], role: 'observation' });
   return {
     origin: o.fromId,
-    target: o.toId,
+    target,
     context,
     lanes: [o.fromLayer ?? '', o.toLayer ?? ''],
     nodes: [
       { id: o.fromId, role: 'origin' },
-      { id: o.toId, role: 'target' },
+      { id: target, role: 'target' },
       ...context.map((id) => ({ id, role: 'context' as const })),
     ],
-    edges: [...typeEdges.entries()]
-      .filter(([, t]) => keep.has(t.from) && keep.has(t.to))
-      .map(([k, t]) => ({ ...t, role: k === obsKey ? 'observation' as const : 'context' as const })),
+    edges,
   };
 }
 
@@ -170,7 +174,7 @@ export function isolatedScene(s: ProjectSnapshot, o: Observation, v: IsolatedVie
     ids.map((id) => edgeConf.get(id) ?? 'probable').reduce((a, b) => (CONF_RANK[b] < CONF_RANK[a] ? b : a), 'confirmed' as Confidence);
   const lettering = `Vista aislada · observación ${index} de ${total}`;
   const rule = ruleText(s, o);
-  const name = (id: NodeId): string => typeName(byId, id);
+  const name = (id: NodeId): string => (id === v.target && !byId.has(id) ? o.toName : typeName(byId, id));
 
   if (o.kind === 'cycle') {
     return {

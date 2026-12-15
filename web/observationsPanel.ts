@@ -90,12 +90,13 @@ export function createObservationsPanel(host: HTMLElement, actions: Observations
     if (open) list.focus();
   });
 
-  const markActive = (): void => {
+  /** `scroll`: solo al moverse con el teclado o al cambiar la elegida, nunca en un patch. */
+  const markActive = (scroll = true): void => {
     [...list.children].forEach((li, i) => li.classList.toggle('active', i === active));
     const li = list.children[active];
     if (li) {
       list.setAttribute('aria-activedescendant', li.id);
-      li.scrollIntoView({ block: 'nearest' });
+      if (scroll) li.scrollIntoView({ block: 'nearest' });
     } else list.removeAttribute('aria-activedescendant');
   };
   const choose = (i: number): void => {
@@ -195,9 +196,10 @@ export function createObservationsPanel(host: HTMLElement, actions: Observations
       list.hidden = n === 0;
       empty.hidden = n > 0;
       const si = selectedId === null ? -1 : obs.findIndex((o) => o.id === selectedId);
-      if (si >= 0 && prevSelected !== selectedId) active = si;
+      const moved = si >= 0 && prevSelected !== selectedId;
+      if (moved) active = si;
       active = Math.min(Math.max(active, 0), Math.max(n - 1, 0));
-      markActive();
+      markActive(moved);
       if (focused) list.focus({ preventScroll: true });
 
       // cambios en la sesión

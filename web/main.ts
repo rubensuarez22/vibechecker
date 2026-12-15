@@ -166,6 +166,8 @@ function start(): void {
   const refreshObservations = (): void => {
     if (!snapshot) return;
     obs = observations(snapshot, topbar.origins());
+    // la nota del enfoque se calculó en el render con la lista anterior: se recalcula con la nueva
+    canvas?.setNoteProvider((groups) => focusNote(obs, groups));
     if (selectedObs !== null && !obs.some((o) => o.id === selectedObs)) {
       leaveObservation();
       canvas?.showFull();

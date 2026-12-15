@@ -15,10 +15,10 @@ export interface HealthLine { label: string; glyph: string; text: string; state:
 export interface InspectorModel {
   id: NodeId;
   kind: GraphNode['kind'] | 'lane' | 'ghost' | 'unknown';
-  /** Línea 1 del cajetín (rotulación): `class · presentation (adivinada)`. */
+  /** Línea 1 del cajetín (rotulación): `class · presentation`. «Adivinada» va en la rotulación del lienzo. */
   kicker: string;
   title: string;
-  /** símbolo · capa (adivinada) · grupo · cambio */
+  /** símbolo · capa · grupo · cambio */
   subtitle: string;
   /** Grupo que lo contiene (línea de contexto del cajetín). */
   context: string;
@@ -140,8 +140,8 @@ export function inspectorModel(s: ProjectSnapshot, id: NodeId): InspectorModel {
   let layerPart = '';
   if (n.kind === 'group') {
     const c = layerChoice(s, id);
-    if (c?.current) layerPart = `${c.current}${c.confirmed ? '' : ' (adivinada)'}`;
-  } else if (n.layer) layerPart = `${n.layer}${n.layerGuessed ? ' (adivinada)' : ''}`;
+    if (c?.current) layerPart = c.current;
+  } else if (n.layer) layerPart = n.layer;
   const kicker = layerPart ? `${symbol} · ${layerPart}` : symbol;
   const context = groupOf(byId, n)?.name ?? '';
   const ch = s.sessionChanges[id];

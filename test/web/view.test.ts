@@ -5,7 +5,7 @@ import type { ProjectSnapshot } from '../../src/core/snapshot.js';
 import { defaultConfig } from '../../src/core/config.js';
 import type { GraphNode, NodeId, Origin } from '../../src/model/graph.js';
 import { unresolvedCallKey } from '../../src/core/rules.js';
-import { confirmedPercent, edgeLabels, HEALTH_GLYPH, nodeSubtitle, visibleGraph, type ViewEdge, type ViewState } from '../../web/view.js';
+import { confirmedPercent, edgeLabels, guessNotice, HEALTH_GLYPH, laneTitle, openGroupLine, nodeSubtitle, visibleGraph, type ViewEdge, type ViewState } from '../../web/view.js';
 
 const BASIC = fileURLToPath(new URL('../../fixtures/swift/Basic/', import.meta.url));
 const ALL_ORIGINS: Origin[] = ['production', 'test', 'debug', 'other-target'];
@@ -99,6 +99,24 @@ describe('visibleGraph sobre Basic', () => {
     expect(edgeLabels({ ...base, confidence: 'ambiguous' })).toEqual({ source: '', mid: '? · 3 refs' });
     expect(edgeLabels({ ...base, count: 1, confidence: 'ambiguous' })).toEqual({ source: '', mid: ' ? ' });
     expect(edgeLabels({ ...base, count: 1, inCycle: true, awaiting: true })).toEqual({ source: '', mid: '↻ ciclo · ⧖ esperando confirmación' });
+  });
+
+  it('«adivinada» una sola vez: en la rotulación del lienzo, no en franjas ni grupos abiertos', () => {
+    const g = visibleGraph(snap, state([BASIC_GROUP, PRESENTATION, DATA]));
+    expect(guessNotice(snap, g, ['MiApp', 'Basic'])).toBe('MiApp › Basic · capas adivinadas por carpeta');
+    for (const n of g.nodes.filter((x) => x.expanded)) {
+      expect(laneTitle(n)).not.toMatch(/adivinada/i);
+      expect(openGroupLine(n)).not.toMatch(/adivinada/i);
+    }
+    const data = g.nodes.find((n) => n.id === DATA)!;
+    expect(openGroupLine(data)).toBe('Grupo · 3 tipos · capa Data');
+  });
+
+  it('sin capas adivinadas visibles no hay aviso', () => {
+    const confirmed = { ...snap, config: { ...snap.config, layers: snap.config.layers.map((l) => ({ ...l, confirmed: true })) } };
+    const nodes = snap.nodes.map((n) => ({ ...n, layerGuessed: false }));
+    const c = { ...confirmed, nodes };
+    expect(guessNotice(c, visibleGraph(c, state([BASIC_GROUP])), ['MiApp'])).toBe('MiApp');
   });
 
   it('glifos concretos: Cache sano es ●', () => {

@@ -5,7 +5,7 @@ import fcose from 'cytoscape-fcose';
 import type { ProjectSnapshot } from '../src/core/snapshot.js';
 import type { NodeId, Origin } from '../src/model/graph.js';
 import {
-  DEFAULT_ORIGINS, edgeLabels, HEALTH_WORD, healthSummary, nodeSubtitle, visibleGraph,
+  DEFAULT_ORIGINS, edgeLabels, HEALTH_WORD, healthSummary, laneTitle, nodeSubtitle, openGroupLine, visibleGraph,
   type ViewEdge, type ViewNode, type ViewState,
 } from './view.js';
 
@@ -68,13 +68,8 @@ function nodeHtml(n: ViewNode): string {
     : '';
   if (n.expanded) {
     // grupo abierto o franja de capa: rotulación
-    const guessed = n.layer !== undefined && n.layerGuessed ? ' · adivinada' : '';
-    if (n.isLane) return `<div class="l1">${esc(`${n.label}${guessed}`)}</div>${badge}`;
-    let l2: string;
-    {
-      const capas = n.layer !== undefined ? `capa ${n.layerName ?? n.layer}${guessed}` : n.anyLayerGuessed ? 'capas adivinadas' : '';
-      l2 = ['Grupo', `${n.typeCount} ${n.typeCount === 1 ? 'tipo' : 'tipos'}`, capas].filter(Boolean).join(' · ');
-    }
+    if (n.isLane) return `<div class="l1">${esc(laneTitle(n))}</div>${badge}`;
+    const l2 = openGroupLine(n);
     const ch = n.change === 'modified' ? '<span class="t-orange"> · modificado</span>' : '';
     return `<div class="l1">${esc(n.label)}</div><div class="l2">${esc(l2)}${ch}</div>${badge}`;
   }

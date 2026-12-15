@@ -65,7 +65,8 @@ describe('inspectorModel de CheckoutViewModel (brief)', () => {
   it('subtítulo, violaciones, salud y conexiones', () => {
     const m = inspectorModel(snap, CVM);
     expect(m.title).toBe('CheckoutViewModel');
-    expect(m.subtitle).toContain('presentation (adivinada)');
+    expect(m.subtitle).toContain('class · presentation');
+    expect(m.subtitle).not.toMatch(/adivinada/);
     expect(m.violations.length).toBe(3);
     expect(m.health.map((h) => h.text)).toContain('◌ Cobertura — · sin datos');
     expect(m.connections.ambiguous).toBe(1);

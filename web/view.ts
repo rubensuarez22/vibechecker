@@ -468,3 +468,24 @@ export function edgeLabels(e: ViewEdge): { source: string; mid: string } {
   if (parts.length === 1 && parts[0] === '?') return { source, mid: ' ? ' };
   return { source, mid: parts.join(' · ') };
 }
+
+/** Rótulo de una franja de capa: solo el nombre; «adivinada» va una vez, en `guessNotice`. */
+export function laneTitle(n: ViewNode): string {
+  return n.label;
+}
+
+/** Segunda línea de la rotulación de un grupo abierto: `Grupo · 3 tipos · capa Data`. */
+export function openGroupLine(n: ViewNode): string {
+  const capa = n.layer !== undefined ? `capa ${n.layerName ?? n.layer}` : '';
+  return ['Grupo', `${n.typeCount} ${n.typeCount === 1 ? 'tipo' : 'tipos'}`, capa].filter(Boolean).join(' · ');
+}
+
+/**
+ * Rotulación del lienzo (arriba a la izquierda): la ruta y, si alguna capa visible es adivinada,
+ * ` · capas adivinadas por carpeta`. Es el único sitio de la pantalla que dice «adivinada».
+ */
+export function guessNotice(_s: ProjectSnapshot, g: { nodes: ViewNode[] }, crumbs: readonly string[]): string {
+  const path = crumbs.join(' › ');
+  const guessed = g.nodes.some((n) => n.layerGuessed === true || n.anyLayerGuessed);
+  return guessed ? `${path} · capas adivinadas por carpeta` : path;
+}

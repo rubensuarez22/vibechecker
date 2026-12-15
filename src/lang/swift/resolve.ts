@@ -130,8 +130,8 @@ export function* resolveSteps(all: ReadonlyMap<string, FileFacts>, ctx: ResolveC
 
   /**
    * Ámbito que hay que estar dentro para ver `t` escrito como `name`: el nombre completo de `t` sin los
-   * segmentos escritos ('' = visible en todo el proyecto). `State` de `Throttler.State` -> `Throttler`;
-   * `Throttler.State` -> ''.
+   * segmentos escritos ('' = visible en todo el proyecto). `State` de `Panel.State` -> `Panel`;
+   * `Panel.State` -> ''.
    */
   const scopeNeeded = (t: TypeInfo, name: string): string => {
     const segs = name.split('.').length;
@@ -144,7 +144,7 @@ export function* resolveSteps(all: ReadonlyMap<string, FileFacts>, ctx: ResolveC
   /**
    * Tipos del proyecto que `name` puede nombrar desde `fromQ`. Un tipo anidado solo se ve con su nombre
    * simple dentro de su contenedor (el tipo, sus extensiones y lo anidado en él) o de un subtipo de este;
-   * fuera, solo calificado (`Throttler.State`). Sin coincidencias, el nombre es externo (SDK).
+   * fuera, solo calificado (`Panel.State`). Sin coincidencias, el nombre es externo (SDK).
    * `inherited`: ámbitos extra que se ven por herencia (los supertipos de los tipos que encierran).
    */
   const typesVisible = (name: string, fromQ: string, inherited?: () => ReadonlySet<string>): TypeInfo[] => {

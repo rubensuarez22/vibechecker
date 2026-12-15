@@ -5,7 +5,7 @@ import type { ProjectSnapshot } from '../../src/core/snapshot.js';
 import type { UnresolvedCall } from '../../src/model/graph.js';
 import { unresolvedCallKey } from '../../src/core/rules.js';
 import { breadcrumb, search, visibleGraph, type ViewState } from '../../web/view.js';
-import { edgeInspectorModel, editorLabel, inspectorModel, observationInspectorModel, kindsText, layerChoice, LIST_CAP } from '../../web/inspectorModel.js';
+import { edgeInspectorModel, editorLabel, inspectorModel, observationInspectorModel, kindsText, layerChoice, LIST_CAP, whereRowText } from '../../web/inspectorModel.js';
 import { isTextEntry } from '../../web/dom.js';
 import { branchText, certaintyChip, exactNotice, filtersLabel, liveStatus, topbarModel } from '../../web/topbarModel.js';
 
@@ -315,7 +315,7 @@ describe('observationInspectorModel', () => {
     expect(m.title).toBe('Presentation usa Data');
     expect(m.subtitle).toBe('Regla de capas de VibeChecker · flecha probable');
     expect(m.what).toBe('CheckoutViewModel.backdoor crea OrderRepository, que está declarado en Data.');
-    expect(m.where).toEqual([{ file: 'Sources/Basic/Presentation/CheckoutViewModel.swift', line: 3 }]);
+    expect(m.where).toEqual([{ file: 'Sources/Basic/Presentation/CheckoutViewModel.swift', line: 3, refIndex: 0, uses: 1 }]);
     expect(m.more).toBe(0);
     expect(m.editor).toEqual({ file: 'Sources/Basic/Presentation/CheckoutViewModel.swift', line: 3 });
     expect(m.certainty.word).toBe('probable');
@@ -326,6 +326,21 @@ describe('observationInspectorModel', () => {
     const m = observationInspectorModel(snap, o, 1, 3);
     expect(m.where).toHaveLength(3);
     expect(m.more).toBe(2);
+  });
+  it('usos en la misma línea: una sola fila «línea N · K usos»; el total se conserva', () => {
+    const lines = [3, 5, 18, 18, 20, 20, 20, 22];
+    const o = { ...observations(snap, new Set(['production']))[0]!, refs: lines.map((line) => ({ file: 'X.swift', line })) };
+    const m = observationInspectorModel(snap, o, 1, 3);
+    expect(m.where).toEqual([
+      { file: 'X.swift', line: 3, refIndex: 0, uses: 1 },
+      { file: 'X.swift', line: 5, refIndex: 1, uses: 1 },
+      { file: 'X.swift', line: 18, refIndex: 2, uses: 2 },
+    ]);
+    expect(m.rest).toEqual([{ file: 'X.swift', line: 20, refIndex: 4, uses: 3 }, { file: 'X.swift', line: 22, refIndex: 7, uses: 1 }]);
+    expect(m.more).toBe(4);
+    expect(m.where.reduce((n, r) => n + r.uses, 0) + m.more).toBe(o.refs.length);
+    expect(whereRowText(m.where[2]!)).toBe('línea 18 · 2 usos');
+    expect(whereRowText(m.where[0]!)).toBe('línea 3');
   });
   it('un ciclo', () => {
     const cyc = observations(snap, new Set(['production']))[2]!;

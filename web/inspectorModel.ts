@@ -305,8 +305,14 @@ export interface ObservationInspectorModel {
   title: string;
   subtitle: string;
   what: string;
-  /** Hasta 3 referencias con extracto; `more` = cuántas faltan («y N más»). */
-  where: { file: string; line: number }[];
+  /**
+   * Hasta 3 filas con extracto; los usos en el mismo archivo y línea van en una fila (`uses`).
+   * `refIndex`: la primera referencia de la fila en `o.refs` (para abrir el editor).
+   */
+  where: WhereRow[];
+  /** Las demás filas, sin extracto. */
+  rest: WhereRow[];
+  /** Cuántos usos faltan («y N más»): los de `where` más estos suman el total de referencias. */
   more: number;
   certainty: { word: string; long: string; short: string };
   editor: { file: string; line: number } | null;
@@ -316,10 +322,28 @@ export interface ObservationInspectorModel {
 
 export const WHERE_CAP = 3;
 
+export interface WhereRow { file: string; line: number; refIndex: number; uses: number }
+
+/** `línea 18 · 2 usos`; `línea 3` si hay uno solo. */
+export const whereRowText = (r: WhereRow): string => (r.uses > 1 ? `línea ${r.line} · ${r.uses} usos` : `línea ${r.line}`);
+
+/** Junta las referencias con el mismo archivo y línea en una fila, en el orden de la primera. */
+function whereRows(refs: readonly { file: string; line: number }[]): WhereRow[] {
+  const rows = new Map<string, WhereRow>();
+  refs.forEach((r, i) => {
+    const k = `${r.file}\0${r.line}`;
+    const row = rows.get(k);
+    if (row) row.uses++; else rows.set(k, { file: r.file, line: r.line, refIndex: i, uses: 1 });
+  });
+  return [...rows.values()];
+}
+
 /** Inspector de una observación (estilo-elegido §12.4). */
 export function observationInspectorModel(_s: ProjectSnapshot, o: Observation, index: number, total: number): ObservationInspectorModel {
   const certainty = certaintyText(o.confidence, o.candidates);
   const refs = o.refs.map((r) => ({ file: r.file, line: r.line }));
+  const rows = whereRows(refs);
+  const rest = rows.slice(WHERE_CAP);
   const cycle = o.kind === 'cycle';
   const names = cycle ? o.title.split(' ↻ ') : [];
   return {
@@ -327,8 +351,9 @@ export function observationInspectorModel(_s: ProjectSnapshot, o: Observation, i
     title: cycle ? o.title : `${o.fromLayer} usa ${o.toLayer}`,
     subtitle: `Regla ${cycle ? 'de ciclos' : 'de capas'} de VibeChecker · flecha ${certainty.word}`,
     what: cycle ? `${joinList(names)} se usan entre sí.` : `${o.fromName} ${o.verb} ${o.toName}, que está declarado en ${o.toLayer}.`,
-    where: refs.slice(0, WHERE_CAP),
-    more: Math.max(0, refs.length - WHERE_CAP),
+    where: rows.slice(0, WHERE_CAP),
+    rest,
+    more: rest.reduce((n, r) => n + r.uses, 0),
     certainty,
     editor: refs[0] ?? null,
     next: total > 0 ? (index % total) + 1 : 1,

@@ -7,7 +7,8 @@ import { h, platform, preserveFocus } from './dom.js';
 import type { Selection } from './canvas.js';
 import type { ViewEdge, ViewNode } from './view.js';
 import {
-  edgeInspectorModel, editorLabel, inspectorModel, kindsText, layerChoice, observationInspectorModel, type InspectorModel,
+  edgeInspectorModel, editorLabel, inspectorModel, kindsText, layerChoice, observationInspectorModel, whereRowText,
+  type InspectorModel, type WhereRow,
 } from './inspectorModel.js';
 import type { Observation } from './observations.js';
 import { lineSwatch } from './observationsPanel.js';
@@ -246,10 +247,10 @@ export function createInspector(host: HTMLElement): Inspector {
   /** Extractos por `archivo:línea`; se vacían con cada foto (el archivo pudo cambiar). */
   const sources = new Map<string, SourceExcerpt | 'loading' | 'error'>();
 
-  const refButton = (o: Observation, i: number, actions: ObservationActions): HTMLElement => {
+  const refButton = (o: Observation, i: number, actions: ObservationActions, uses = 1): HTMLElement => {
     const r = o.refs[i]!;
     const key = `ref:${i}`;
-    const b = h('button', { type: 'button', class: 'vc-linkbtn mono', 'data-key': key }, `${baseName(r.file)}:${r.line}`);
+    const b = h('button', { type: 'button', class: 'vc-linkbtn mono', 'data-key': key }, `${baseName(r.file)}:${r.line}${uses > 1 ? ` · ${uses} usos` : ''}`);
     b.addEventListener('click', () => {
       errors.delete(`obs-open`);
       actions.open(o, i).catch((e: unknown) => {
@@ -260,7 +261,8 @@ export function createInspector(host: HTMLElement): Inspector {
     return b;
   };
 
-  const excerpt = (o: Observation, i: number, actions: ObservationActions): HTMLElement => {
+  const excerpt = (o: Observation, row: WhereRow, actions: ObservationActions): HTMLElement => {
+    const i = row.refIndex;
     const r = o.refs[i]!;
     const key = `${r.file}:${r.line}`;
     let st = sources.get(key);
@@ -274,11 +276,11 @@ export function createInspector(host: HTMLElement): Inspector {
           if (obsView?.o.id === o.id) render();
         });
     }
-    const head = h('p', { class: 'vc-where-file mono vc-muted small' }, baseName(r.file));
+    const head = h('p', { class: 'vc-where-file mono vc-muted small' }, row.uses > 1 ? `${baseName(r.file)} · ${whereRowText(row)}` : baseName(r.file));
     if (st === 'loading') return h('div', { class: 'vc-where' }, head, h('p', { class: 'vc-muted small' }, 'Cargando…'));
     if (st === 'error') {
       return h('div', { class: 'vc-where' }, head,
-        h('p', { class: 'vc-muted small' }, 'No se pudo leer el archivo. ', refButton(o, i, actions)));
+        h('p', { class: 'vc-muted small' }, 'No se pudo leer el archivo. ', refButton(o, i, actions, row.uses)));
     }
     const code = h('ol', { class: 'vc-code mono', 'aria-label': `${baseName(r.file)}, líneas ${st.lines[0]?.n ?? r.line} a ${st.lines[st.lines.length - 1]?.n ?? r.line}` },
       ...st.lines.map((l) => h('li', { class: l.n === r.line ? 'culprit' : '' },
@@ -300,9 +302,9 @@ export function createInspector(host: HTMLElement): Inspector {
     } else {
       what.append(h('span', { class: 'mono' }, o.fromName), ` ${o.verb} `, h('span', { class: 'mono' }, o.toName), `, que está declarado en ${o.toLayer}.`);
     }
-    const where = h('div', { class: 'vc-where-list' }, ...m.where.map((_, i) => excerpt(o, i, actions)));
+    const where = h('div', { class: 'vc-where-list' }, ...m.where.map((row) => excerpt(o, row, actions)));
     if (m.more > 0) {
-      const rest = o.refs.slice(m.where.length).map((_, k) => h('li', {}, refButton(o, m.where.length + k, actions)));
+      const rest = m.rest.map((row) => h('li', {}, refButton(o, row.refIndex, actions, row.uses)));
       where.append(h('p', { class: 'vc-muted small' }, `y ${m.more} más`), h('ul', { class: 'vc-rows' }, ...rest));
     }
     const isCycle = o.kind === 'cycle';

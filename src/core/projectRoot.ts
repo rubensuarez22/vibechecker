@@ -1,7 +1,8 @@
 // Descubrimiento del proyecto: la carpeta dada si tiene .xcodeproj, .xcworkspace o Package.swift;
-// si no, la primera carpeta superior que lo tenga, sin pasar de la raíz git ni de $HOME ni de `/`.
-// Sin raíz git solo cuenta la carpeta dada.
-import { existsSync, readdirSync } from 'node:fs';
+// si no, la primera carpeta superior que lo tenga, sin pasar de la raíz git ni de `/` y sin llegar a
+// $HOME (nunca es candidata). Sin raíz git solo cuenta la carpeta dada. El recorrido es físico: un
+// enlace simbólico sube por los padres de su destino.
+import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import type { ProjectKind } from './snapshot.js';
@@ -25,16 +26,21 @@ export function projectKindAt(dir: string): ProjectKind {
   return 'none';
 }
 
+/** Ruta física (sin enlaces); si no existe, la ruta absoluta. */
+function physical(p: string): string {
+  try { return realpathSync(resolve(p)); } catch { return resolve(p); }
+}
+
 export function findProjectRoot(dir: string, opts: { home?: string } = {}): ProjectRoot {
-  const start = resolve(dir);
+  const start = physical(dir);
   const kind = projectKindAt(start);
   if (kind !== 'none') return { root: start, kind };
-  const home = resolve(opts.home ?? homedir());
-  // carpetas superiores hasta la raíz git (incluida); sin raíz git, ninguna
+  const home = physical(opts.home ?? homedir());
+  // carpetas superiores hasta la raíz git (incluida), sin llegar a $HOME; sin raíz git, ninguna
   const above: string[] = [];
   for (let cur = start; !existsSync(join(cur, '.git')); ) {
     const parent = dirname(cur);
-    if (cur === home || parent === cur) return { root: start, kind: 'none' };
+    if (parent === cur || parent === home || cur === home) return { root: start, kind: 'none' };
     cur = parent;
     above.push(cur);
   }
@@ -53,11 +59,12 @@ function shown(p: string, home: string): string {
 
 /** Lo que la CLI dice de la raíz: de dónde analiza si subió, o un aviso si no hay proyecto. */
 export function projectRootNotice(r: ProjectRoot, opts: { home?: string } = {}): { level: 'info' | 'warn'; text: string } | null {
-  const home = resolve(opts.home ?? homedir());
+  const home = physical(opts.home ?? homedir());
   if (r.kind === 'none') {
     return {
       level: 'warn',
-      text: `aviso: sin proyecto Xcode (.xcodeproj, .xcworkspace ni Package.swift) en ${shown(r.root, home)} ni en sus carpetas superiores dentro del repositorio: sin capa exacta ni targets.`,
+      // solo lo que se sabe al arrancar: puede haber paquetes anidados o un índice de un proyecto más abajo
+      text: `aviso: No hay .xcodeproj, .xcworkspace ni Package.swift en ${shown(r.root, home)} ni en sus carpetas superiores dentro del repositorio: los targets se adivinan y la capa exacta depende de encontrar un índice.`,
     };
   }
   if (r.movedFrom === undefined) return null;

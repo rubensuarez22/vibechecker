@@ -195,11 +195,18 @@ describe('barra superior (modelo puro)', () => {
     expect(topbarModel({ ...snap, excludedSwiftFiles: 7 }, g).outside).toBe('7 archivos Swift fuera de todo target');
   });
 
-  it('aviso apagado sin proyecto Xcode', () => {
+  it('aviso apagado sin proyecto Xcode, solo con lo que es cierto', () => {
     const g = visibleGraph(snap, allOpen(snap));
-    expect(topbarModel({ ...snap, project: { kind: 'none' } }, g).noProject).toBe('sin proyecto Xcode: sin capa exacta ni targets');
-    expect(topbarModel({ ...snap, project: { kind: 'xcodeproj' } }, g).noProject).toBeNull();
-    expect(topbarModel({ ...snap, project: { kind: 'swiftpm' } }, g).noProject).toBeNull();
+    const off = { available: false, reason: 'No se encontró el índice', indexedFiles: 0, staleFiles: 0 };
+    const on = { available: true, indexedFiles: 3, staleFiles: 0 };
+    const m = (project: ProjectSnapshot['project'], exact = off) => topbarModel({ ...snap, project, exact }, g).noProject;
+    expect(m({ kind: 'none', targets: false })).toBe('sin proyecto Xcode: sin capa exacta ni targets');
+    // paquetes anidados dieron targets: no se dice "ni targets"
+    expect(m({ kind: 'none', targets: true })).toBe('sin proyecto Xcode: sin capa exacta');
+    // la capa exacta funciona (DerivedData de un proyecto debajo de la raíz): nada que avisar
+    expect(m({ kind: 'none', targets: false }, on)).toBeNull();
+    expect(m({ kind: 'xcodeproj', targets: true })).toBeNull();
+    expect(m({ kind: 'swiftpm', targets: true })).toBeNull();
   });
 
   it('cambios de la sesión y estado en vivo', () => {
@@ -327,8 +334,10 @@ describe('barra en una fila', () => {
     expect(certaintyChip(100, { available: true, indexedFiles: 10, staleFiles: 0 })).toEqual({ pct: '100 %', glyph: '', text: '' });
     expect(certaintyChip(null, off)).toEqual({ pct: '—', glyph: '◌', text: 'sin índice de Xcode' });
     // sin proyecto, la cápsula dice por qué no hay capa exacta
-    expect(certaintyChip(0, off, { kind: 'none' })).toEqual({ pct: '0 %', glyph: '◌', text: 'sin proyecto Xcode: sin capa exacta ni targets' });
-    expect(certaintyChip(0, off, { kind: 'xcodeproj' })).toEqual({ pct: '0 %', glyph: '◌', text: 'sin índice de Xcode' });
+    expect(certaintyChip(0, off, { kind: 'none', targets: false })).toEqual({ pct: '0 %', glyph: '◌', text: 'sin proyecto Xcode: sin capa exacta ni targets' });
+    expect(certaintyChip(0, off, { kind: 'none', targets: true })).toEqual({ pct: '0 %', glyph: '◌', text: 'sin proyecto Xcode: sin capa exacta' });
+    expect(certaintyChip(0, off, { kind: 'xcodeproj', targets: true })).toEqual({ pct: '0 %', glyph: '◌', text: 'sin índice de Xcode' });
+    expect(certaintyChip(100, { available: true, indexedFiles: 10, staleFiles: 0 }, { kind: 'none', targets: false })).toEqual({ pct: '100 %', glyph: '', text: '' });
   });
   it('el botón Filtros cuenta los orígenes extra activos', () => {
     expect(filtersLabel(new Set(['production']))).toBe('Filtros');

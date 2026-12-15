@@ -11,7 +11,11 @@ export type ChangeKind = 'added' | 'removed' | 'modified';
 
 /** Proyecto en la raíz: `none` = sin .xcodeproj/.xcworkspace/Package.swift (sin capa exacta ni targets). */
 export type ProjectKind = 'xcodeproj' | 'xcworkspace' | 'swiftpm' | 'none';
-export interface ProjectInfo { kind: ProjectKind }
+export interface ProjectInfo {
+  kind: ProjectKind;
+  /** Algún target conocido (pbxproj o paquetes, también anidados); si no, todo cuenta como producción. */
+  targets: boolean;
+}
 
 export interface ProjectSnapshot {
   root: string;

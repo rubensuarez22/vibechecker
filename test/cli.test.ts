@@ -63,18 +63,17 @@ describe('cli', () => {
       const r = await runCli([join(dir, 'App/Checkout'), '--no-open']);
       expect(r.out).toContain('VibeChecker: http');
       expect(r.out).toContain(`Proyecto Xcode encontrado en ${dir}; se analiza desde ahí.`);
-      expect(r.err).not.toContain('sin proyecto Xcode');
+      expect(r.err).not.toContain('No hay .xcodeproj');
     } finally { await rm(dir, { recursive: true, force: true }); }
   }, 40_000);
 
-  it('sin proyecto Xcode ni paquete: avisa que no hay capa exacta ni targets', async () => {
+  it('sin proyecto Xcode ni paquete: avisa solo lo que se sabe al arrancar', async () => {
     const dir = await realpath(await mkdtemp(join(tmpdir(), 'vc-cli-')));
     try {
       await writeFile(join(dir, 'Cart.swift'), 'struct Cart {}\n');
       const r = await runCli([dir, '--no-open']);
       expect(r.out).toContain('VibeChecker: http');
-      expect(r.err).toContain('sin proyecto Xcode');
-      expect(r.err).toContain('sin capa exacta ni targets');
+      expect(r.err).toContain(`No hay .xcodeproj, .xcworkspace ni Package.swift en ${dir} ni en sus carpetas superiores dentro del repositorio: los targets se adivinan y la capa exacta depende de encontrar un índice.`);
       expect(r.out).not.toContain('se analiza desde ahí');
     } finally { await rm(dir, { recursive: true, force: true }); }
   }, 40_000);

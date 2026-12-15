@@ -148,7 +148,7 @@ export class ProjectSession {
   private loaded: Loaded | undefined;
   private branch: string | null = null;
   /** Proyecto en la raíz (fijo en la sesión). */
-  private project: ProjectInfo = { kind: 'none' };
+  private project: ProjectInfo = { kind: 'none', targets: false };
   private state!: State;
   private baseline: Baseline = { nodes: new Map(), hashes: new Map() };
   private snap: ProjectSnapshot | undefined;
@@ -217,7 +217,7 @@ export class ProjectSession {
       maxStaleMs: opts.timing?.maxStaleMs ?? MAX_STALE_MS,
     });
     s.branch = await readBranch(head);
-    s.project = { kind: projectKindAt(abs) };
+    s.project = { kind: projectKindAt(abs), targets: targets.sourceRoots.length > 0 };
     const ready = s.watching ? s.startWatchers() : Promise.resolve();
     try {
       await s.enqueue(async () => {

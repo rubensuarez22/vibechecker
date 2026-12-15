@@ -1,6 +1,6 @@
 // Descubrimiento del proyecto: la carpeta dada o, si no tiene proyecto, la primera carpeta superior
 // que lo tenga, sin salir de la raíz git ni de $HOME.
-import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { findProjectRoot, projectKindAt, projectRootNotice } from '../../src/core/projectRoot.js';
 import { ProjectSession } from '../../src/core/session.js';
 import { findIndexStore } from '../../src/lang/swift/exactIndex.js';
+import { topbarModel } from '../../web/topbarModel.js';
 
 const REPO = fileURLToPath(new URL('../../', import.meta.url));
 const XCODEPROJ = resolve(REPO, 'fixtures/swift/xcodeproj');
@@ -108,6 +109,33 @@ describe('findProjectRoot', () => {
   });
 });
 
+describe('findProjectRoot: rutas físicas y $HOME', () => {
+  it('una carpeta enlazada sube por su padre físico, no por los padres del enlace', async () => {
+    const t = await tmp();
+    await layout(t, ['repo/.git', 'repo/MiApp.xcodeproj', 'repo/App/Checkout', 'outer/.git', 'outer/Otro.xcodeproj']);
+    await symlink(join(t, 'repo/App'), join(t, 'outer/AppLink'));
+    expect(findProjectRoot(join(t, 'outer/AppLink'), { home: '/nonexistent-home' }))
+      .toEqual({ root: join(t, 'repo'), kind: 'xcodeproj', movedFrom: join(t, 'repo/App') });
+    expect(findProjectRoot(join(t, 'outer/AppLink/Checkout'), { home: '/nonexistent-home' }))
+      .toEqual({ root: join(t, 'repo'), kind: 'xcodeproj', movedFrom: join(t, 'repo/App/Checkout') });
+  });
+
+  it('$HOME enlazado se compara por su ruta física', async () => {
+    const t = await tmp();
+    await layout(t, ['.git', 'MiApp.xcodeproj', 'realhome/App']);
+    await symlink(join(t, 'realhome'), join(t, 'homelink'));
+    expect(findProjectRoot(join(t, 'realhome/App'), { home: join(t, 'homelink') }))
+      .toEqual({ root: join(t, 'realhome/App'), kind: 'none' });
+  });
+
+  it('$HOME nunca es raíz candidata aunque sea la raíz git y tenga un proyecto', async () => {
+    const t = await tmp();
+    await layout(t, ['home/.git', 'home/MiApp.xcodeproj', 'home/App/Checkout']);
+    expect(findProjectRoot(join(t, 'home/App/Checkout'), { home: join(t, 'home') }))
+      .toEqual({ root: join(t, 'home/App/Checkout'), kind: 'none' });
+  });
+});
+
 describe('projectRootNotice (texto de la CLI)', () => {
   it('subió: dice desde qué carpeta analiza, con ~ bajo $HOME', () => {
     expect(projectRootNotice({ root: '/Users/x/MiApp', kind: 'xcodeproj', movedFrom: '/Users/x/MiApp/App' }, { home: '/Users/x' }))
@@ -122,10 +150,10 @@ describe('projectRootNotice (texto de la CLI)', () => {
     expect(projectRootNotice({ root: '/Users/x/MiApp', kind: 'xcodeproj' }, { home: '/Users/x' })).toBeNull();
   });
 
-  it('sin proyecto: aviso claro', () => {
+  it('sin proyecto: dice solo lo que se sabe al arrancar', () => {
     const n = projectRootNotice({ root: '/Users/x/App', kind: 'none' }, { home: '/Users/x' });
     expect(n?.level).toBe('warn');
-    expect(n?.text).toBe('aviso: sin proyecto Xcode (.xcodeproj, .xcworkspace ni Package.swift) en ~/App ni en sus carpetas superiores dentro del repositorio: sin capa exacta ni targets.');
+    expect(n?.text).toBe('aviso: No hay .xcodeproj, .xcworkspace ni Package.swift en ~/App ni en sus carpetas superiores dentro del repositorio: los targets se adivinan y la capa exacta depende de encontrar un índice.');
   });
 });
 
@@ -143,7 +171,7 @@ describe('sesión abierta desde la raíz encontrada (integración)', () => {
     const s = await ProjectSession.open(found.root, { watch: false, exact: false });
     sessions.push(s);
     const snap = s.snapshot();
-    expect(snap.project).toEqual({ kind: 'xcodeproj' });
+    expect(snap.project).toEqual({ kind: 'xcodeproj', targets: mac });
     if (mac) {
       // los targets del pbxproj: pruebas como `test`, el script fuera de todo target
       const origins = Object.fromEntries(snap.nodes.filter((n) => n.kind === 'type' && n.file).map((n) => [n.file!, n.origin]));
@@ -164,11 +192,44 @@ describe('sesión abierta desde la raíz encontrada (integración)', () => {
     }
   }, 30_000);
 
-  it('sin proyecto: la foto dice kind "none"', async () => {
+  it('sin proyecto: la foto dice kind "none" y si hubo targets', async () => {
     const t = await tmp();
-    await layout(t, ['App'], { 'App/A.swift': 'struct A {}\n' });
-    const s = await ProjectSession.open(join(t, 'App'), { watch: false, exact: false });
-    sessions.push(s);
-    expect(s.snapshot().project).toEqual({ kind: 'none' });
+    await layout(t, ['App', 'Root/Pkg/Sources/Core'], {
+      'App/A.swift': 'struct A {}\n',
+      'Root/Pkg/Package.swift': '// swift-tools-version:5.9\n',
+      'Root/Pkg/Sources/Core/C.swift': 'struct C {}\n',
+    });
+    const a = await ProjectSession.open(join(t, 'App'), { watch: false, exact: false });
+    sessions.push(a);
+    expect(a.snapshot().project).toEqual({ kind: 'none', targets: false });
+    // un paquete anidado da targets aunque la raíz no tenga proyecto
+    const b = await ProjectSession.open(join(t, 'Root'), { watch: false, exact: false });
+    sessions.push(b);
+    expect(b.snapshot().project).toEqual({ kind: 'none', targets: true });
   });
+
+  it.skipIf(!mac)('raíz sin proyecto con DerivedData de un proyecto debajo: capa exacta y sin aviso', async () => {
+    const t = await tmp();
+    const root = join(t, 'repo');
+    await layout(root, ['.git', 'MyApp/MyApp.xcodeproj', 'MyApp/Feature'], { 'MyApp/Feature/A.swift': 'struct A {}\n' });
+    const home = join(t, 'home');
+    const dd = join(home, 'Library/Developer/Xcode/DerivedData/MyApp-abc');
+    await mkdir(join(dd, 'Index.noindex/DataStore/v5/units'), { recursive: true });
+    await writeFile(join(dd, 'info.plist'), `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>WorkspacePath</key><string>${join(root, 'MyApp/MyApp.xcodeproj')}</string></dict></plist>
+`);
+    const helper = join(t, 'fake-helper');
+    await writeFile(helper, `#!/bin/sh\necho '{"t":"unit","file":"${root}/MyApp/Feature/A.swift","indexedAt":1}'\n`);
+    await chmod(helper, 0o755);
+
+    expect(findProjectRoot(root, { home })).toEqual({ root, kind: 'none' });
+    const s = await ProjectSession.open(root, { watch: false, exact: true, exactOptions: { home, lib: '/fake/lib.dylib', helper } });
+    sessions.push(s);
+    await s.refreshExact();
+    const snap = s.snapshot();
+    expect(snap.project.kind).toBe('none');
+    expect(snap.exact.available).toBe(true);
+    expect(topbarModel(snap, { nodes: [], edges: [] }).noProject).toBeNull();
+  }, 30_000);
 });

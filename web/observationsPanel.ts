@@ -154,7 +154,8 @@ export function createObservationsPanel(host: HTMLElement, actions: Observations
     }, line1, line2, line3);
     li.addEventListener('mousedown', (ev) => ev.preventDefault());
     li.addEventListener('click', () => {
-      list.focus({ preventScroll: true });
+      // con el ratón no se pinta el anillo de foco (focusVisible: Chrome y Safari recientes)
+      list.focus({ preventScroll: true, focusVisible: false } as FocusOptions);
       choose(i);
     });
     return li;

@@ -305,7 +305,8 @@ body {
 .vc-obs-list .l1 .mono { font-weight: 500; }
 .vc-obs-list .l2, .vc-obs-list .l3 { font: 400 11px/16px var(--vc-font-sans); }
 .vc-obs-list .l3 { display: flex; align-items: center; gap: 6px; }
-.vc-link { color: var(--vc-accent); cursor: pointer; }
+/* el relleno en línea agranda el objetivo de clic a 20 px sin mover el interlineado */
+.vc-link { color: var(--vc-accent); cursor: pointer; padding: 3px 0; }
 .vc-link:hover { text-decoration: underline; }
 .vc-obs-empty { padding: 8px 16px 16px; }
 .vc-obs-empty p { margin: 0 0 2px; }

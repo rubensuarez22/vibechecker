@@ -489,3 +489,21 @@ export function guessNotice(_s: ProjectSnapshot, g: { nodes: ViewNode[] }, crumb
   const guessed = g.nodes.some((n) => n.layerGuessed === true || n.anyLayerGuessed);
   return guessed ? `${path} · capas adivinadas por carpeta` : path;
 }
+
+/**
+ * Nivel abierto (rotulación del lienzo y cabecera del panel): la ruta del grupo abierto más profundo;
+ * si varios empatan en profundidad, la parte común de sus rutas.
+ */
+export function openLevel(s: ProjectSnapshot, expanded: Iterable<NodeId>): { id: NodeId; label: string }[] {
+  const paths = [...expanded].map((id) => breadcrumb(s, id)).filter((p) => p.length > 0);
+  if (paths.length === 0) return [];
+  const max = Math.max(...paths.map((p) => p.length));
+  const deepest = paths.filter((p) => p.length === max);
+  const common: { id: NodeId; label: string }[] = [];
+  for (let i = 0; i < max; i++) {
+    const c = deepest[0]![i]!;
+    if (!deepest.every((p) => p[i]?.id === c.id)) break;
+    common.push(c);
+  }
+  return common;
+}

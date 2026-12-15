@@ -243,7 +243,9 @@ export function createTopbar(host: HTMLElement, actions: TopbarActions): Topbar 
     const st = liveStatus(m.changes, { connected, paused });
     liveGlyph.textContent = st.glyph;
     liveGlyph.className = st.live ? 'glyph h-ok' : 'glyph h-nodata nodata';
-    liveLabel.textContent = st.text;
+    // §12.6: «● En vivo» a secas; los cambios se cuentan en el panel de Observaciones
+    liveLabel.textContent = st.live ? 'En vivo' : st.text;
+    live.title = st.text;
     live.classList.toggle('vc-muted', !st.live);
     pct.title = m.exact ? m.exact.text : '';
     outside.hidden = m.outside === null;

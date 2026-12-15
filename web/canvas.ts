@@ -5,7 +5,7 @@ import fcose from 'cytoscape-fcose';
 import type { ProjectSnapshot } from '../src/core/snapshot.js';
 import type { NodeId, Origin } from '../src/model/graph.js';
 import {
-  breadcrumb, DEFAULT_ORIGINS, edgeLabels, guessNotice, HEALTH_WORD, healthSummary, laneTitle, nodeSubtitle, openGroupLine,
+  DEFAULT_ORIGINS, edgeLabels, guessNotice, openLevel, HEALTH_WORD, healthSummary, laneTitle, nodeSubtitle, openGroupLine,
   visibleGraph, type ViewEdge, type ViewNode, type ViewState,
 } from './view.js';
 import { focusSet, type FocusNote, type IsolatedScene } from './focus.js';
@@ -176,7 +176,7 @@ function buildStyle(t: Tokens, ambiguousPad: number): cytoscape.StylesheetJson {
       style: {
         'curve-style': 'bezier', width: 1.25, 'line-color': t.edge, 'line-style': 'solid',
         'target-arrow-shape': 'triangle', 'target-arrow-color': t.edge, 'arrow-scale': 1,
-        label: 'data(label)', 'source-label': 'data(sourceLabel)', 'source-text-offset': 24, 'font-family': font, 'font-size': 11, 'font-weight': 500, color: t.text,
+        label: 'data(label)', 'source-label': 'data(sourceLabel)', 'source-text-offset': 'data(srcOffset)', 'font-family': font, 'font-size': 11, 'font-weight': 500, color: t.text,
         'text-background-color': t.surface, 'text-background-opacity': 1, 'text-background-padding': 3,
         'text-border-width': 1, 'text-border-color': t.border, 'text-border-opacity': 1,
         'text-background-shape': 'roundrectangle', 'text-events': 'yes', 'overlay-opacity': 0,
@@ -208,9 +208,21 @@ function buildStyle(t: Tokens, ambiguousPad: number): cytoscape.StylesheetJson {
     { selector: '.vc-off', style: { display: 'none' } },
     { selector: 'node.iso-origin, node.iso-target', style: { 'border-color': t.red, 'border-width': 1.5 } },
     { selector: 'node.iso-origin', style: { 'outline-color': t.accent, 'outline-width': 2, 'outline-offset': 4, 'outline-opacity': 1 } },
-    { selector: 'edge.iso', style: { 'source-text-offset': 12 } },
   ];
   return style as unknown as cytoscape.StylesheetJson;
+}
+
+/**
+ * `source-text-offset` mide hasta el centro de la etiqueta: para que su borde quede a 12 px del nodo
+ * (§12.3) se suma la mitad de su ancho y el relleno.
+ */
+let measureCtx: CanvasRenderingContext2D | null = null;
+function sourceOffset(text: string, font: string): number {
+  if (text === '') return 0;
+  measureCtx ??= document.createElement('canvas').getContext('2d');
+  if (!measureCtx) return 24 + text.length * 3.5;
+  measureCtx.font = `500 11px ${font}`;
+  return Math.ceil(measureCtx.measureText(text).width / 2) + 4 + 12;
 }
 
 const prefersReducedMotion = (): boolean => matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -240,11 +252,11 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
   const isoRuleText = h('p', {});
   const isoRule = h('div', { class: 'vc-rule', role: 'note' }, h('p', { class: 'vc-lettering' }, 'Regla'), isoRuleText);
   const isoChrome = h('div', { class: 'vc-iso', hidden: true }, isoLettering, isoExit, isoRule);
-  // nota anclada: vive en la capa de etiquetas (coordenadas del dibujo)
+  // nota anclada: en píxeles de pantalla (300 px a cualquier zoom), encima de la capa de etiquetas
   const note = h('div', { class: 'vc-note', hidden: true });
   const guide = h('div', { class: 'vc-guide', hidden: true });
   const dot = h('div', { class: 'vc-guide-dot', hidden: true });
-  inner.append(guide, dot, note);
+  labels.append(guide, dot, note);
   container.append(cyEl, labels, mapLettering, chip, isoChrome, live);
 
   let snapshot = initial;
@@ -366,9 +378,9 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
     const edge = cy.getElementById(noteEdge);
     if (edge.empty() || !edge.isEdge()) return;
     const src = edge.source();
-    const bb = src.boundingBox({ includeLabels: false, includeOverlays: false } as cytoscape.BoundingBoxOptions);
+    const bb = src.renderedBoundingBox({ includeLabels: false, includeOverlays: false } as cytoscape.BoundingBoxOptions);
     const nh = note.offsetHeight;
-    const others = cy.nodes().filter((m) => !m.isParent() && m.id() !== src.id() && m.visible()).map((m) => m.boundingBox({}));
+    const others = cy.nodes().filter((m) => !m.isParent() && m.id() !== src.id() && m.visible()).map((m) => m.renderedBoundingBox({}));
     const cands = [
       { x: bb.x1, y: bb.y2 + NOTE_GAP },
       { x: bb.x1, y: bb.y1 - NOTE_GAP - nh },
@@ -377,10 +389,18 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
     ];
     const covers = (c: { x: number; y: number }): boolean =>
       others.some((o) => !(c.x + NOTE_W < o.x1 || c.x > o.x2 || c.y + nh < o.y1 || c.y > o.y2));
-    const pos = cands.find((c) => !covers(c)) ?? cands[0]!;
+    const free = cands.find((c) => !covers(c)) ?? cands[0]!;
+    // nunca fuera del lienzo (p. ej. con el origen fuera de la vista): la guía sigue llegando a la flecha
+    const pos = {
+      x: Math.min(Math.max(free.x, 8), Math.max(8, cy.width() - NOTE_W - 8)),
+      y: Math.min(Math.max(free.y, 8), Math.max(8, cy.height() - nh - 8)),
+    };
     note.style.transform = `translate(${pos.x}px, ${pos.y}px)`;
-    const a = edge.sourceEndpoint();
-    const b = edge.targetEndpoint();
+    const z = cy.zoom();
+    const pan = cy.pan();
+    const toScreen = (q: cytoscape.Position): cytoscape.Position => ({ x: q.x * z + pan.x, y: q.y * z + pan.y });
+    const a = toScreen(edge.sourceEndpoint());
+    const b = toScreen(edge.targetEndpoint());
     const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
     const t = Math.min(GUIDE_FROM_SOURCE, len / 2);
     const p = { x: a.x + ((b.x - a.x) * t) / len, y: a.y + ((b.y - a.y) * t) / len };
@@ -449,6 +469,7 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
     inner.style.transform = `translate(${p.x}px, ${p.y}px) scale(${z})`;
     container.style.backgroundSize = `${120 * z}px ${120 * z}px`;
     container.style.backgroundPosition = `${p.x}px ${p.y}px`;
+    placeNote();
   };
   const placeLabels = (): void => {
     labelsFrame = 0;
@@ -469,7 +490,6 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
         el.style.height = `${h}px`;
       }
     }
-    placeNote();
     syncViewport();
   };
   const scheduleLabels = (): void => {
@@ -720,7 +740,10 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
       // 4) aristas
       for (const e of g.edges) {
         const labels = edgeLabels(e);
-        const data = { id: e.id, source: e.from, target: e.to, label: labels.mid, sourceLabel: labels.source };
+        const data = {
+          id: e.id, source: e.from, target: e.to, label: labels.mid, sourceLabel: labels.source,
+          srcOffset: sourceOffset(labels.source, tokens['font-sans'] || 'sans-serif'),
+        };
         const el = cy.getElementById(e.id);
         if (el.empty()) cy.add({ group: 'edges', data, classes: edgeClasses(e) });
         else {
@@ -751,18 +774,10 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
 
   /** Rotulación arriba a la izquierda: ruta del nivel abierto y, si hace falta, «capas adivinadas por carpeta». */
   const updateLettering = (): void => {
-    let deepest: NodeId | null = null;
-    let depth = -1;
-    for (const n of current.nodes) {
-      if (!n.expanded || n.isLane) continue;
-      const d = breadcrumb(snapshot, n.id).length;
-      if (d > depth) {
-        depth = d;
-        deepest = n.id;
-      }
-    }
     const root = snapshot.root.replace(/\/+$/, '');
-    const crumbs = [root.slice(root.lastIndexOf('/') + 1) || root, ...(deepest ? breadcrumb(snapshot, deepest).map((c) => c.label) : [])];
+    const rootName = root.slice(root.lastIndexOf('/') + 1) || root;
+    const path = openLevel(snapshot, state.expanded).map((c) => c.label);
+    const crumbs = path[0] === rootName ? path : [rootName, ...path];
     mapLettering.textContent = guessNotice(snapshot, current, crumbs);
   };
 
@@ -811,14 +826,18 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
           group: 'nodes',
           data: { id: `iso:${n.id}`, parent: n.lane === undefined ? undefined : laneIds[n.lane], w, h: TYPE_H, minW: 0, label: n.name },
           position: { x: n.x, y: n.y },
-          classes: ['iso', `iso-${n.role}`, ...(n.role === 'context' ? ['vc-context'] : [])],
+          // en un ciclo no hay origen ni destino de una regla: sin borde rojo ni selección
+          classes: ['iso', ...(scene.lanes.length > 0 ? [`iso-${n.role}`] : []), ...(n.role === 'context' ? ['vc-context'] : [])],
           selectable: false,
         });
       });
       for (const e of scene.edges) {
         cy.add({
           group: 'edges',
-          data: { id: e.id, source: `iso:${e.from}`, target: `iso:${e.to}`, label: e.midLabel, sourceLabel: e.sourceLabel },
+          data: {
+            id: e.id, source: `iso:${e.from}`, target: `iso:${e.to}`, label: e.midLabel, sourceLabel: e.sourceLabel,
+            srcOffset: sourceOffset(e.sourceLabel, tokens['font-sans'] || 'sans-serif'),
+          },
           classes: [e.confidence, 'iso', ...(e.violation ? ['violation'] : []), ...(e.role === 'context' ? ['vc-context'] : []),
             ...(e.midLabel === '↻ ciclo' ? ['cycle'] : [])],
           selectable: false,

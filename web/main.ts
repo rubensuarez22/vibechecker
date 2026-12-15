@@ -16,7 +16,7 @@ import { createInspector } from './inspector.js';
 import { createObservationsPanel } from './observationsPanel.js';
 import { observations, type Observation } from './observations.js';
 import { focusNote, isolatedScene, isolatedView } from './focus.js';
-import { breadcrumb } from './view.js';
+import { breadcrumb, openLevel } from './view.js';
 
 type ServerMessage =
   | { type: 'patch'; patch: SnapshotPatch }
@@ -116,16 +116,8 @@ function start(): void {
   /** Nivel abierto más profundo (cabecera del panel), o el nombre del proyecto. */
   const levelName = (): string => {
     const s = snapshot!;
-    let best = '';
-    let depth = -1;
-    for (const id of canvas?.getViewState().expanded ?? []) {
-      const b = breadcrumb(s, id);
-      if (b.length > depth) {
-        depth = b.length;
-        best = b[b.length - 1]?.label ?? '';
-      }
-    }
-    if (best) return best;
+    const level = openLevel(s, canvas?.getViewState().expanded ?? []);
+    if (level.length > 0) return level[level.length - 1]!.label;
     const root = s.root.replace(/\/+$/, '');
     return root.slice(root.lastIndexOf('/') + 1) || root;
   };

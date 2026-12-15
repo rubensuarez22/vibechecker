@@ -5,7 +5,7 @@ import type { ProjectSnapshot } from '../../src/core/snapshot.js';
 import { defaultConfig } from '../../src/core/config.js';
 import type { GraphNode, NodeId, Origin } from '../../src/model/graph.js';
 import { unresolvedCallKey } from '../../src/core/rules.js';
-import { confirmedPercent, edgeLabels, guessNotice, HEALTH_GLYPH, laneTitle, openGroupLine, nodeSubtitle, visibleGraph, type ViewEdge, type ViewState } from '../../web/view.js';
+import { confirmedPercent, edgeLabels, guessNotice, openLevel, HEALTH_GLYPH, laneTitle, openGroupLine, nodeSubtitle, visibleGraph, type ViewEdge, type ViewState } from '../../web/view.js';
 
 const BASIC = fileURLToPath(new URL('../../fixtures/swift/Basic/', import.meta.url));
 const ALL_ORIGINS: Origin[] = ['production', 'test', 'debug', 'other-target'];
@@ -110,6 +110,13 @@ describe('visibleGraph sobre Basic', () => {
     }
     const data = g.nodes.find((n) => n.id === DATA)!;
     expect(openGroupLine(data)).toBe('Grupo · 3 tipos · capa Data');
+  });
+
+  it('el nivel abierto es el grupo más profundo, o lo común a los que empatan', () => {
+    expect(openLevel(snap, []).map((c) => c.label)).toEqual([]);
+    expect(openLevel(snap, [BASIC_GROUP]).map((c) => c.label)).toEqual(['Basic']);
+    expect(openLevel(snap, [BASIC_GROUP, PRESENTATION]).map((c) => c.label)).toEqual(['Basic', 'Presentation']);
+    expect(openLevel(snap, [BASIC_GROUP, PRESENTATION, DATA]).map((c) => c.label)).toEqual(['Basic']);
   });
 
   it('sin capas adivinadas visibles no hay aviso', () => {

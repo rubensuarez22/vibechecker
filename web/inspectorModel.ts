@@ -6,6 +6,7 @@ import type { Confidence, EdgeKind, GraphEdge, GraphNode, HealthState, NodeId, U
 import { layerOfFolder } from '../src/model/layers.js';
 import { unresolvedCallKey } from '../src/core/rules.js';
 import { HEALTH_GLYPH, HEALTH_WORD } from './view.js';
+import { certaintyText, joinList, type Observation } from './observations.js';
 import { displayName, layerNameOf, nodesById, typeIdOf, typeName, unresolvedName, VERB } from './names.js';
 
 export { unresolvedName };
@@ -92,13 +93,22 @@ function groupOf(byId: Map<NodeId, GraphNode>, n: GraphNode): GraphNode | undefi
 
 function healthLines(m: NodeMetrics | undefined): HealthLine[] {
   if (!m) return [];
-  return METRIC_NAMES.map(([key, label]) => {
+  const lines = METRIC_NAMES.map(([key, label]): HealthLine => {
     const metric = m[key];
     const value = metric.value === null ? '—' : String(metric.value);
     const glyph = HEALTH_GLYPH[metric.state];
     const word = HEALTH_WORD[metric.state];
     return { label, glyph, state: metric.state, value, word, text: `${glyph} ${label} ${value} · ${word}` };
   });
+  // Las métricas sin datos van juntas en una línea: `◌ Cobertura, CRAP y mutación · sin datos`.
+  const noData = lines.filter((l) => l.state === 'no-data');
+  if (noData.length < 2) return lines;
+  const names = noData.map((l, i) => (i === 0 || l.label === l.label.toUpperCase() ? l.label : l.label.toLowerCase()));
+  const label = joinList(names);
+  const glyph = HEALTH_GLYPH['no-data'];
+  const word = HEALTH_WORD['no-data'];
+  const grouped: HealthLine = { label, glyph, state: 'no-data', value: '', word, text: `${glyph} ${label} · ${word}` };
+  return [...lines.filter((l) => l.state !== 'no-data'), grouped];
 }
 
 function emptyModel(id: NodeId, title: string, kind: InspectorModel['kind']): InspectorModel {
@@ -287,4 +297,40 @@ export function layerChoice(s: ProjectSnapshot, id: NodeId): LayerChoice | null 
   }
   const guess = layerOfFolder(folder.split('/').pop() ?? '');
   return { folder, current: guess !== null && options.some((o) => o.id === guess) ? guess : null, confirmed: false, options };
+}
+
+export interface ObservationInspectorModel {
+  /** Rotulación del cajetín: `Observación 2 · rompe capas`. */
+  kindLine: string;
+  title: string;
+  subtitle: string;
+  what: string;
+  /** Hasta 3 referencias con extracto; `more` = cuántas faltan («y N más»). */
+  where: { file: string; line: number }[];
+  more: number;
+  certainty: { word: string; long: string; short: string };
+  editor: { file: string; line: number } | null;
+  /** Número (1-based) de la siguiente observación, en círculo. */
+  next: number;
+}
+
+export const WHERE_CAP = 3;
+
+/** Inspector de una observación (estilo-elegido §12.4). */
+export function observationInspectorModel(_s: ProjectSnapshot, o: Observation, index: number, total: number): ObservationInspectorModel {
+  const certainty = certaintyText(o.confidence, o.candidates);
+  const refs = o.refs.map((r) => ({ file: r.file, line: r.line }));
+  const cycle = o.kind === 'cycle';
+  const names = cycle ? o.title.split(' ↻ ') : [];
+  return {
+    kindLine: `Observación ${index} · ${cycle ? 'ciclo' : 'rompe capas'}`,
+    title: cycle ? o.title : `${o.fromLayer} usa ${o.toLayer}`,
+    subtitle: `Regla ${cycle ? 'de ciclos' : 'de capas'} de VibeChecker · flecha ${certainty.word}`,
+    what: cycle ? `${joinList(names)} se usan entre sí.` : `${o.fromName} ${o.verb} ${o.toName}, que está declarado en ${o.toLayer}.`,
+    where: refs.slice(0, WHERE_CAP),
+    more: Math.max(0, refs.length - WHERE_CAP),
+    certainty,
+    editor: refs[0] ?? null,
+    next: total > 0 ? (index % total) + 1 : 1,
+  };
 }

@@ -175,7 +175,7 @@ export function createInspector(host: HTMLElement): Inspector {
       parts.push(section('Salud', h('ul', { class: 'vc-rows' }, ...m.health.map((l) =>
         h('li', {},
           h('span', { class: `glyph ${GLYPH_CLASS[l.glyph] ?? ''}`, 'aria-hidden': 'true' }, l.glyph),
-          ` ${l.label} ${l.value} `,
+          ` ${l.label}${l.value ? ` ${l.value}` : ''} `,
           h('span', { class: 'vc-muted' }, `· ${l.word}`))))));
     }
     if (m.kind !== 'ghost' && m.kind !== 'lane' && m.kind !== 'unknown') {

@@ -5,7 +5,7 @@ import type { ProjectSnapshot } from '../../src/core/snapshot.js';
 import type { UnresolvedCall } from '../../src/model/graph.js';
 import { unresolvedCallKey } from '../../src/core/rules.js';
 import { breadcrumb, search, visibleGraph, type ViewState } from '../../web/view.js';
-import { edgeInspectorModel, editorLabel, inspectorModel, kindsText, layerChoice, LIST_CAP } from '../../web/inspectorModel.js';
+import { edgeInspectorModel, editorLabel, inspectorModel, observationInspectorModel, kindsText, layerChoice, LIST_CAP } from '../../web/inspectorModel.js';
 import { isTextEntry } from '../../web/dom.js';
 import { branchText, exactNotice, liveStatus, topbarModel } from '../../web/topbarModel.js';
 
@@ -68,7 +68,7 @@ describe('inspectorModel de CheckoutViewModel (brief)', () => {
     expect(m.subtitle).toContain('class · presentation');
     expect(m.subtitle).not.toMatch(/adivinada/);
     expect(m.violations.length).toBe(3);
-    expect(m.health.map((h) => h.text)).toContain('◌ Cobertura — · sin datos');
+    expect(m.health.map((h) => h.text)).toContain('◌ Cobertura, CRAP y mutación · sin datos');
     expect(m.connections.ambiguous).toBe(1);
     expect(m.canOpen).toBe(true);
     expect(m.functions.map((f) => f.label)).toEqual(['confirm()', 'init(useCase:)', 'warm()']);
@@ -266,5 +266,47 @@ describe('ronda de arreglos 1', () => {
     expect(isTextEntry('TEXTAREA', '', false)).toBe(true);
     expect(isTextEntry('SELECT', '', false)).toBe(true);
     expect(isTextEntry('DIV', '', true)).toBe(true);
+  });
+});
+
+import { observations } from '../../web/observations.js';
+
+describe('observationInspectorModel', () => {
+  it('cajetín, qué, dónde y certeza de una violación', () => {
+    const [, backdoor] = observations(snap, new Set(['production']));
+    const m = observationInspectorModel(snap, backdoor!, 2, 3);
+    expect(m.kindLine).toBe('Observación 2 · rompe capas');
+    expect(m.title).toBe('Presentation usa Data');
+    expect(m.subtitle).toBe('Regla de capas de VibeChecker · flecha probable');
+    expect(m.what).toBe('CheckoutViewModel.backdoor crea OrderRepository, que está declarado en Data.');
+    expect(m.where).toEqual([{ file: 'Sources/Basic/Presentation/CheckoutViewModel.swift', line: 3 }]);
+    expect(m.more).toBe(0);
+    expect(m.editor).toEqual({ file: 'Sources/Basic/Presentation/CheckoutViewModel.swift', line: 3 });
+    expect(m.certainty.word).toBe('probable');
+    expect(m.next).toBe(3);
+  });
+  it('más de 3 referencias → 3 extractos y «y N más»', () => {
+    const o = { ...observations(snap, new Set(['production']))[0]!, refs: Array.from({ length: 5 }, (_, i) => ({ file: 'X.swift', line: i + 1 })) };
+    const m = observationInspectorModel(snap, o, 1, 3);
+    expect(m.where).toHaveLength(3);
+    expect(m.more).toBe(2);
+  });
+  it('un ciclo', () => {
+    const cyc = observations(snap, new Set(['production']))[2]!;
+    const m = observationInspectorModel(snap, cyc, 3, 3);
+    expect(m.kindLine).toBe('Observación 3 · ciclo');
+    expect(m.title).toBe('Cache ↻ Store');
+    expect(m.what).toBe('Cache y Store se usan entre sí.');
+    expect(m.next).toBe(1);
+  });
+});
+
+describe('salud agrupada', () => {
+  it('las métricas sin datos van en una sola línea', () => {
+    const m = inspectorModel(snap, CVM);
+    const nd = m.health.filter((h) => h.state === 'no-data');
+    expect(nd).toHaveLength(1);
+    expect(nd[0]!.label).toBe('Cobertura, CRAP y mutación');
+    expect(nd[0]!.text).toBe('◌ Cobertura, CRAP y mutación · sin datos');
   });
 });

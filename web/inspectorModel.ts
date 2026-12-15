@@ -6,6 +6,9 @@ import type { Confidence, EdgeKind, GraphEdge, GraphNode, HealthState, NodeId, U
 import { layerOfFolder } from '../src/model/layers.js';
 import { unresolvedCallKey } from '../src/core/rules.js';
 import { HEALTH_GLYPH, HEALTH_WORD } from './view.js';
+import { displayName, layerNameOf, nodesById, typeIdOf, typeName, unresolvedName, VERB } from './names.js';
+
+export { unresolvedName };
 
 export interface HealthLine { label: string; glyph: string; text: string; state: HealthState; value: string; word: string }
 
@@ -44,9 +47,6 @@ const METRIC_NAMES: [keyof Omit<NodeMetrics, 'health'>, string][] = [
   ['mutation', 'Mutación'],
 ];
 
-const VERB: Record<EdgeKind, string> = {
-  calls: 'llama a', uses: 'usa', creates: 'crea', implements: 'implementa', inherits: 'hereda de',
-};
 /** Clase de arista como verbo corto (`llama · crea`). */
 const KIND_WORD: Record<EdgeKind, string> = {
   calls: 'llama', uses: 'usa', creates: 'crea', implements: 'implementa', inherits: 'hereda',
@@ -61,49 +61,6 @@ export const LIST_CAP = 50;
 const CONF_WORD: Record<Confidence, string> = { confirmed: 'confirmada', probable: 'probable', ambiguous: 'ambigua' };
 
 const CHANGE_TEXT = { added: 'agregado en la sesión', modified: 'modificado en la sesión', removed: 'eliminado en la sesión' } as const;
-
-function nodesById(s: ProjectSnapshot): Map<NodeId, GraphNode> {
-  return new Map(s.nodes.map((n) => [n.id, n]));
-}
-
-/** `Cache.load()` para miembros; el nombre a secas para tipos y grupos. */
-function displayName(byId: Map<NodeId, GraphNode>, id: NodeId): string {
-  const n = byId.get(id);
-  if (!n) return id.slice(id.indexOf('#') + 1) || id;
-  if (n.kind === 'function' || n.kind === 'property') {
-    const p = n.parent === null ? undefined : byId.get(n.parent);
-    if (p?.kind === 'type') return `${p.name}.${n.name}`;
-  }
-  return n.name;
-}
-
-/** Tipo (ancestro o él mismo) de un nodo; si no tiene, el propio id. */
-function typeIdOf(byId: Map<NodeId, GraphNode>, id: NodeId): NodeId {
-  let cur = byId.get(id);
-  const seen = new Set<NodeId>();
-  while (cur && !seen.has(cur.id)) {
-    if (cur.kind === 'type') return cur.id;
-    seen.add(cur.id);
-    cur = cur.parent === null ? undefined : byId.get(cur.parent);
-  }
-  return id;
-}
-
-function typeName(byId: Map<NodeId, GraphNode>, id: NodeId): string {
-  let cur = byId.get(id);
-  const seen = new Set<NodeId>();
-  while (cur && cur.kind !== 'type' && cur.kind !== 'group' && cur.parent !== null && !seen.has(cur.id)) {
-    seen.add(cur.id);
-    cur = byId.get(cur.parent);
-  }
-  return cur?.name ?? id;
-}
-
-/** `run(x:)` para llamadas (`*` = closure final); el nombre para las demás referencias. */
-export function unresolvedName(u: UnresolvedCall): string {
-  if (u.kind !== 'calls') return u.name;
-  return `${u.name}(${(u.labels ?? []).map((l) => (l === '*' ? '{…}' : `${l}:`)).join('')})`;
-}
 
 /** `run(x:) — llamada sin resolver, 6 candidatos (línea 15)`. */
 export function unresolvedText(u: UnresolvedCall): string {
@@ -132,8 +89,6 @@ function groupOf(byId: Map<NodeId, GraphNode>, n: GraphNode): GraphNode | undefi
   while (cur && cur.kind !== 'group') cur = cur.parent === null ? undefined : byId.get(cur.parent);
   return cur;
 }
-
-const layerNameOf = (s: ProjectSnapshot, id: string): string => s.config.layers.find((l) => l.id === id)?.name ?? id;
 
 function healthLines(m: NodeMetrics | undefined): HealthLine[] {
   if (!m) return [];

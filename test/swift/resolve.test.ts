@@ -571,3 +571,60 @@ describe('fix round 3: constructores calificados, padres acíclicos, if-let/else
   }, 30_000);
 });
 
+
+describe('ronda real-app 1: ámbito de los tipos anidados', () => {
+  const edgesOf = (sources: Record<string, string>) => shape(graphOf(sources).edges);
+  const THROTTLER = 'final class Throttler {\n  struct State {}\n  class Base {}\n  static func make() -> Int { 0 }\n}\n';
+
+  it('fuera de su contenedor, el nombre simple de un tipo anidado no lo encuentra (es del SDK)', () => {
+    expect(edgesOf({
+      'Throttler.swift': THROTTLER,
+      'MiApp.swift': [
+        'struct MiApp: App {',
+        '  @State var x = 0',
+        '  var y: State<Int>',
+        '  var z: [State]',
+        '  func f() -> State { State() }',
+        '  func g() { _ = State.make() }',
+        '}',
+        'final class Sub: Base {}',
+        'extension State {}',
+        '',
+      ].join('\n'),
+    })).toEqual([]);
+  });
+
+  it('dentro del contenedor, de su extensión o de un tipo anidado en él, el nombre simple sí lo encuentra', () => {
+    expect(edgesOf({
+      'Throttler.swift': THROTTLER.replace('}\n', '}\n  var state: State\n'),
+      'Throttler+Run.swift': 'extension Throttler {\n  func run() -> State { State() }\n}\n',
+      'Inner.swift': 'extension Throttler {\n  struct Inner {\n    let s: State\n  }\n  final class Child: Base {}\n}\n',
+    })).toEqual(shape([
+      { from: 'Inner.swift#Throttler.Child', to: 'Throttler.swift#Throttler.Base', kind: 'inherits', confidence: 'probable' },
+      { from: 'Inner.swift#Throttler.Inner.s', to: 'Throttler.swift#Throttler.State', kind: 'uses', confidence: 'probable' },
+      { from: 'Throttler+Run.swift#Throttler.run()', to: 'Throttler.swift#Throttler.State', kind: 'creates', confidence: 'probable' },
+      { from: 'Throttler.swift#Throttler.state', to: 'Throttler.swift#Throttler.State', kind: 'uses', confidence: 'probable' },
+    ]));
+  });
+
+  it('un subtipo ve los tipos anidados de su supertipo', () => {
+    expect(edgesOf({
+      'Throttler.swift': THROTTLER.replace('final class', 'class'),
+      'Fast.swift': 'final class FastThrottler: Throttler {\n  let s: State\n}\n',
+    })).toEqual(shape([
+      { from: 'Fast.swift#FastThrottler', to: 'Throttler.swift#Throttler', kind: 'inherits', confidence: 'probable' },
+      { from: 'Fast.swift#FastThrottler.s', to: 'Throttler.swift#Throttler.State', kind: 'uses', confidence: 'probable' },
+    ]));
+  });
+
+  it('desde fuera, el nombre calificado Throttler.State sí resuelve (anotación, init y miembro estático)', () => {
+    expect(edgesOf({
+      'Throttler.swift': THROTTLER.replace('struct State {}', 'struct State {\n    static func make() -> Int { 0 }\n  }'),
+      'MiApp.swift': 'struct MiApp {\n  var y: Throttler.State\n  func f() { _ = Throttler.State(); _ = Throttler.State.make() }\n}\n',
+    })).toEqual(shape([
+      { from: 'MiApp.swift#MiApp.f()', to: 'Throttler.swift#Throttler.State', kind: 'creates', confidence: 'probable' },
+      { from: 'MiApp.swift#MiApp.f()', to: 'Throttler.swift#Throttler.State.make()', kind: 'calls', confidence: 'probable' },
+      { from: 'MiApp.swift#MiApp.y', to: 'Throttler.swift#Throttler.State', kind: 'uses', confidence: 'probable' },
+    ]));
+  });
+});

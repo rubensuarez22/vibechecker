@@ -94,6 +94,7 @@ export function* resolveSteps(all: ReadonlyMap<string, FileFacts>, ctx: ResolveC
   };
 
   // ---- pasada 1: tipos (no extensiones) e índices por nombre
+  const qualifiedOf = new Map<NodeId, string>();
   const typesByName = new Map<string, TypeInfo[]>();
   const typesByQualified = new Map<string, TypeInfo[]>();
   const inherits = new Map<NodeId, string[]>(); // nombres de supertipos (tipo + sus extensiones)
@@ -108,6 +109,7 @@ export function* resolveSteps(all: ReadonlyMap<string, FileFacts>, ctx: ResolveC
         typeDecls.push([f, d]);
         const t = { id, qualified: d.qualified, symbolKind: d.symbolKind };
         push(typesByName, d.name, t);
+        qualifiedOf.set(id, d.qualified);
         push(typesByQualified, d.qualified, t);
       }
       for (const name of d.inherits) push(inherits, id, name);
@@ -125,6 +127,34 @@ export function* resolveSteps(all: ReadonlyMap<string, FileFacts>, ctx: ResolveC
     return (typesByName.get(name.slice(dot + 1)) ?? []).filter((t) => t.qualified === name || t.qualified.endsWith(`.${name}`));
   };
 
+  /**
+   * Ámbito que hay que estar dentro para ver `t` escrito como `name`: el nombre completo de `t` sin los
+   * segmentos escritos ('' = visible en todo el proyecto). `State` de `Throttler.State` -> `Throttler`;
+   * `Throttler.State` -> ''.
+   */
+  const scopeNeeded = (t: TypeInfo, name: string): string => {
+    const segs = name.split('.').length;
+    const parts = t.qualified.split('.');
+    return parts.length > segs ? parts.slice(0, parts.length - segs).join('.') : '';
+  };
+  /** `fromQ` (nombre completo del decl que refiere) está dentro de `scope`: el tipo, sus extensiones o lo anidado en él. */
+  const within = (scope: string, fromQ: string): boolean =>
+    scope === '' || fromQ === scope || fromQ.startsWith(`${scope}.`);
+  /**
+   * Tipos del proyecto que `name` puede nombrar desde `fromQ`. Un tipo anidado solo se ve con su nombre
+   * simple dentro de su contenedor (el tipo, sus extensiones y lo anidado en él) o de un subtipo de este;
+   * fuera, solo calificado (`Throttler.State`). Sin coincidencias, el nombre es externo (SDK).
+   * `inherited`: ámbitos extra que se ven por herencia (los supertipos de los tipos que encierran).
+   */
+  const typesVisible = (name: string, fromQ: string, inherited?: () => ReadonlySet<string>): TypeInfo[] => {
+    const all = typesNamed(name);
+    if (all.length === 0) return all;
+    return all.filter((t) => {
+      const scope = scopeNeeded(t, name);
+      return within(scope, fromQ) || (inherited !== undefined && inherited().has(scope));
+    });
+  };
+
   const isType = (id: NodeId): boolean => nodes.get(id)?.kind === 'type';
   /** Nodo del tipo extendido: el del mismo archivo, o el único del proyecto con ese nombre. */
   const extended = (f: string, q: string): NodeId | null => {
@@ -132,7 +162,8 @@ export function* resolveSteps(all: ReadonlyMap<string, FileFacts>, ctx: ResolveC
     if (isType(local)) return local;
     const byQ = typesByQualified.get(q);
     if (byQ) return byQ.length === 1 ? byQ[0]!.id : null;
-    const byName = typesNamed(q);
+    // `extension X` está en el ámbito del archivo: solo ve tipos de nivel superior (o calificados)
+    const byName = typesVisible(q, '');
     return byName.length === 1 ? byName[0]!.id : null;
   };
   /** Dueño de un miembro: el nodo del tipo si se conoce; si no, `ext:<tipo extendido>`. */
@@ -291,7 +322,9 @@ export function* resolveSteps(all: ReadonlyMap<string, FileFacts>, ctx: ResolveC
   const supersOf = (t: NodeId): NodeId[] => {
     let s = supers.get(t);
     if (!s) {
-      s = (inherits.get(t) ?? []).flatMap((name) => typesNamed(name).map((x) => x.id));
+      // el nombre del supertipo se escribió en el tipo (o en una extensión suya): se ve desde allí
+      const q = qualifiedOf.get(t) ?? '';
+      s = (inherits.get(t) ?? []).flatMap((name) => typesVisible(name, q).map((x) => x.id));
       supers.set(t, s);
     }
     return s;
@@ -314,9 +347,36 @@ export function* resolveSteps(all: ReadonlyMap<string, FileFacts>, ctx: ResolveC
     return [];
   };
 
+  /** Ámbitos que `from` ve por herencia: los nombres completos de los supertipos (transitivos) de sus tipos. */
+  const inheritedMemo = new Map<NodeId, ReadonlySet<string>>();
+  const inheritedScopes = (from: NodeId): ReadonlySet<string> => {
+    let out = inheritedMemo.get(from);
+    if (out) return out;
+    const found = new Set<string>();
+    const seen = new Set<NodeId>();
+    let queue = [from, ...ancestorsOf(from)].filter(isType);
+    for (const t of queue) seen.add(t);
+    while (queue.length > 0) {
+      const next: NodeId[] = [];
+      for (const t of queue) {
+        for (const sup of supersOf(t)) {
+          if (seen.has(sup)) continue;
+          seen.add(sup);
+          found.add(qualifiedOf.get(sup) ?? '');
+          next.push(sup);
+        }
+      }
+      queue = next;
+    }
+    inheritedMemo.set(from, (out = found));
+    return out;
+  };
+  const visibleFrom = (name: string, fromQ: string, from: NodeId): TypeInfo[] =>
+    typesVisible(name, fromQ, () => inheritedScopes(from));
+
   const resolveRef = (from: NodeId, r: RawRef, file: string): void => {
     if (r.kind === 'type' || r.kind === 'construct') {
-      const ids = typesNamed(r.name).map((t) => t.id);
+      const ids = visibleFrom(r.name, r.fromQualified, from).map((t) => t.id);
       if (ids.some((t) => selfOrAncestor(t, from))) return;
       add(from, ids, r.kind === 'type' ? 'uses' : 'creates', file, r.line, r.name, undefined);
       return;
@@ -329,7 +389,7 @@ export function* resolveSteps(all: ReadonlyMap<string, FileFacts>, ctx: ResolveC
         add(from, c.set.has(from) ? c.list.filter((x) => x !== from) : c.list, 'calls', file, r.line, r.name, labels, true);
         return;
       } else {
-        cands = typesNamed(r.receiver).flatMap((t) => memberOf(t.id, r.name, labels));
+        cands = visibleFrom(r.receiver, r.fromQualified, from).flatMap((t) => memberOf(t.id, r.name, labels));
         if (cands.length === 0) cands = memberOf(`ext:${r.receiver}`, r.name, labels);
       }
     } else {
@@ -353,7 +413,7 @@ export function* resolveSteps(all: ReadonlyMap<string, FileFacts>, ctx: ResolveC
       const from = d.symbolKind === 'extension' ? extFrom.get(`${f}\0${d.qualified}`) : nodeId(f, d.qualified);
       if (from === undefined) continue;
       for (const name of d.inherits) {
-        const ids = typesNamed(name).map((t) => t.id).filter((t) => t !== from).sort();
+        const ids = visibleFrom(name, d.qualified, from).map((t) => t.id).filter((t) => t !== from).sort();
         if (ids.length === 0) continue;
         const kind: EdgeKind = nodes.get(ids[0]!)!.symbolKind === 'protocol' ? 'implements' : 'inherits';
         add(from, ids, kind, f, d.nameLine, name, undefined);

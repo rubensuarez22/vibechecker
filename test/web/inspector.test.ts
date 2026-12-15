@@ -7,7 +7,7 @@ import { unresolvedCallKey } from '../../src/core/rules.js';
 import { breadcrumb, search, visibleGraph, type ViewState } from '../../web/view.js';
 import { edgeInspectorModel, editorLabel, inspectorModel, observationInspectorModel, kindsText, layerChoice, LIST_CAP } from '../../web/inspectorModel.js';
 import { isTextEntry } from '../../web/dom.js';
-import { branchText, exactNotice, liveStatus, topbarModel } from '../../web/topbarModel.js';
+import { branchText, certaintyChip, exactNotice, filtersLabel, liveStatus, topbarModel } from '../../web/topbarModel.js';
 
 const BASIC = fileURLToPath(new URL('../../fixtures/swift/Basic/', import.meta.url));
 const F = 'Sources/Basic/Presentation/CheckoutViewModel.swift';
@@ -308,5 +308,20 @@ describe('salud agrupada', () => {
     expect(nd).toHaveLength(1);
     expect(nd[0]!.label).toBe('Cobertura, CRAP y mutación');
     expect(nd[0]!.text).toBe('◌ Cobertura, CRAP y mutación · sin datos');
+  });
+});
+
+describe('barra en una fila', () => {
+  const off = { available: false, reason: 'No se encontró el índice', indexedFiles: 0, staleFiles: 0 };
+  it('la cápsula de certeza junta el % y el estado del índice', () => {
+    expect(certaintyChip(0, off)).toEqual({ pct: '0 %', glyph: '◌', text: 'sin índice de Xcode' });
+    expect(certaintyChip(94, { available: true, indexedFiles: 10, staleFiles: 2 })).toEqual({ pct: '94 %', glyph: '⧖', text: '2 archivos esperando índice' });
+    expect(certaintyChip(94, { available: true, indexedFiles: 10, staleFiles: 1 })).toEqual({ pct: '94 %', glyph: '⧖', text: '1 archivo esperando índice' });
+    expect(certaintyChip(100, { available: true, indexedFiles: 10, staleFiles: 0 })).toEqual({ pct: '100 %', glyph: '', text: '' });
+    expect(certaintyChip(null, off)).toEqual({ pct: '—', glyph: '◌', text: 'sin índice de Xcode' });
+  });
+  it('el botón Filtros cuenta los orígenes extra activos', () => {
+    expect(filtersLabel(new Set(['production']))).toBe('Filtros');
+    expect(filtersLabel(new Set(['production', 'test', 'debug']))).toBe('Filtros · 2');
   });
 });

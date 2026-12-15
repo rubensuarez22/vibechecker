@@ -53,3 +53,23 @@ export function branchText(from: string | null, to: string | null): string {
   const t = to ?? '(sin rama)';
   return `La rama cambió de ${f} a ${t}. Los cambios resaltados se comparan con la foto de ${f}.`;
 }
+
+/**
+ * Cápsula de certeza de la barra (una fila): `0 % confirmado · ◌ sin índice de Xcode`,
+ * `94 % confirmado · ⧖ 2 archivos esperando índice`, o solo `100 % confirmado`.
+ */
+export function certaintyChip(percent: number | null, e: ExactStatus): { pct: string; glyph: string; text: string } {
+  const pct = percent === null ? '—' : `${percent} %`;
+  if (!e.available) return { pct, glyph: '◌', text: 'sin índice de Xcode' };
+  if (e.staleFiles > 0) {
+    const n = e.staleFiles;
+    return { pct, glyph: '⧖', text: `${n} ${n === 1 ? 'archivo' : 'archivos'} esperando índice` };
+  }
+  return { pct, glyph: '', text: '' };
+}
+
+/** `Filtros`, o `Filtros · N` con N orígenes además de producción. */
+export function filtersLabel(origins: ReadonlySet<string>): string {
+  const extra = [...origins].filter((o) => o !== 'production').length;
+  return extra > 0 ? `Filtros · ${extra}` : 'Filtros';
+}

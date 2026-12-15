@@ -17,7 +17,12 @@ export function placeFile(relFile: string, sourceRoot: string, config: VibeConfi
   let groups: string[];
   let dictLayer: string | null = null;
   let i = -1;
-  if (mode !== 'folders') i = folders.findIndex((f) => layerOfFolder(f) !== null);
+  if (mode !== 'folders') {
+    // Una carpeta de la capa app solo cuenta si ninguna otra de la ruta es presentation/domain/data:
+    // `App/Features/X/Domain/…` es domain; `App/AppDelegate.swift` y `App/Root/…`, app.
+    i = folders.findIndex((f) => { const l = layerOfFolder(f); return l !== null && l !== 'app'; });
+    if (i < 0) i = folders.findIndex((f) => layerOfFolder(f) === 'app');
+  }
 
   if (i < 0) {
     groups = folders;

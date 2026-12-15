@@ -75,6 +75,41 @@ describe('placeFile', () => {
   });
 });
 
+describe('ronda real-app 1: capa app e infrastructure', () => {
+  it('infrastructure sigue siendo Data', () => {
+    expect(layerOfFolder('Infrastructure')).toBe('data');
+    expect(placeFile('Core/Infrastructure/Http.swift', '', cfg)).toMatchObject({ layer: 'data', layerGuessed: true });
+  });
+  it('root, compositionroot, composition, di y dependencyinjection son de la capa app', () => {
+    for (const f of ['Root', 'CompositionRoot', 'Composition', 'DI', 'DependencyInjection']) {
+      expect(layerOfFolder(f), f).toBe('app');
+    }
+  });
+  it('una carpeta de la capa app solo cuenta si ninguna otra carpeta de la ruta es presentation/domain/data', () => {
+    expect(placeFile('App/Features/Checkout/Domain/PlaceOrderUseCase.swift', '', cfg)).toEqual({
+      groups: ['App', 'Features', 'Checkout'], layer: 'domain', layerGuessed: true,
+    });
+    expect(placeFile('App/Features/Checkout/Presentation/CheckoutView.swift', '', cfg).layer).toBe('presentation');
+    expect(placeFile('App/Root/Data/Store.swift', '', cfg).layer).toBe('data');
+    expect(placeFile('App/AppDelegate.swift', '', cfg)).toEqual({ groups: ['App'], layer: 'app', layerGuessed: true });
+    expect(placeFile('App/Root/Container.swift', '', cfg)).toEqual({ groups: ['App', 'Root'], layer: 'app', layerGuessed: true });
+    expect(placeFile('Features/Checkout/DI/CheckoutAssembly.swift', '', cfg)).toEqual({
+      groups: ['Features', 'Checkout'], layer: 'app', layerGuessed: true,
+    });
+  });
+  it('los modos de agrupación usan la carpeta de capa elegida (no la de app)', () => {
+    const mode = (m: 'feature' | 'layer' | 'auto') => ({ ...cfg, grouping: { mode: m } });
+    const f = 'App/Features/Checkout/Domain/UseCases/PlaceOrderUseCase.swift';
+    expect(placeFile(f, '', mode('auto')).groups).toEqual(['App', 'Features', 'Checkout']);
+    expect(placeFile(f, '', mode('feature')).groups).toEqual(['App', 'Features', 'Checkout']);
+    expect(placeFile(f, '', mode('layer')).groups).toEqual(['Domain', 'UseCases']);
+    // un archivo de app sin otras capas: igual que antes en los tres modos
+    expect(placeFile('App/Root/Container.swift', '', mode('feature')).groups).toEqual([]);
+    expect(placeFile('App/Root/Container.swift', '', mode('layer')).groups).toEqual(['App', 'Root']);
+    expect(placeFile('Features/Checkout/DI/CheckoutAssembly.swift', '', mode('layer')).groups).toEqual(['DI']);
+  });
+});
+
 describe('assignFolderToLayer', () => {
   it('is pure, confirms target and removes the path elsewhere', () => {
     const a = assignFolderToLayer(cfg, 'Utils', 'domain');

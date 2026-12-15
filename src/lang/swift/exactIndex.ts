@@ -66,8 +66,9 @@ export async function findIndexStore(projectRoot: string, opts: { home?: string 
   } catch {
     /* sin DerivedData */
   }
-  // Varias carpetas pueden apuntar al mismo proyecto (clones, builds viejos): gana la primera
-  // por orden alfabético que tenga DataStore.
+  // Varias carpetas pueden apuntar al mismo proyecto (clones, builds viejos): gana el almacén más
+  // nuevo (fecha de `v5/units`, o de la carpeta DataStore si no la tiene); empate -> orden alfabético.
+  let newest: { store: string; at: number } | null = null;
   for (const e of entries.sort()) {
     const plist = join(derived, e, 'info.plist');
     if (!(await canRead(plist))) continue;
@@ -76,8 +77,11 @@ export async function findIndexStore(projectRoot: string, opts: { home?: string 
     if (typeof ws !== 'string') continue;
     if (!inside(root, await real(ws)) && !inside(resolve(projectRoot), resolve(ws))) continue;
     const store = join(derived, e, 'Index.noindex', 'DataStore');
-    if (await isDir(store)) return store;
+    if (!(await isDir(store))) continue;
+    const at = await stat(join(store, 'v5', 'units')).then((s) => s.mtimeMs, () => stat(store).then((s) => s.mtimeMs, () => 0));
+    if (newest === null || at > newest.at) newest = { store, at };
   }
+  if (newest) return newest.store;
 
   const build = join(projectRoot, '.build');
   try {

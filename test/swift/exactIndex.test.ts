@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -220,6 +220,34 @@ describe.skipIf(!mac)('findIndexStore (DerivedData)', () => {
         await writeFile(join(dd, name, 'info.plist'), plist(ws));
       }
       expect(await findIndexStore(proj, { home })).toBe(join(dd, 'Zin-222', 'Index.noindex', 'DataStore'));
+    } finally {
+      await rm(home, { recursive: true, force: true });
+      await rm(proj, { recursive: true, force: true });
+    }
+  });
+
+  it('con varias carpetas del mismo proyecto gana el almacén más nuevo, no el primero alfabético', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'vc-home-'));
+    const proj = await mkdtemp(join(tmpdir(), 'vc-proj-'));
+    try {
+      const dd = join(home, 'Library/Developer/Xcode/DerivedData');
+      const ws = join(proj, 'App.xcodeproj');
+      const old = new Date('2026-01-01T00:00:00Z');
+      const recent = new Date('2026-06-01T00:00:00Z');
+      for (const [name, when] of [['App-aaa', old], ['App-zzz', recent], ['App-mmm', old]] as const) {
+        const units = join(dd, name, 'Index.noindex/DataStore/v5/units');
+        await mkdir(units, { recursive: true });
+        await writeFile(join(dd, name, 'info.plist'), plist(ws));
+        await utimes(units, when, when);
+      }
+      expect(await findIndexStore(proj, { home })).toBe(join(dd, 'App-zzz', 'Index.noindex', 'DataStore'));
+      // Sin v5/units se usa la fecha de la carpeta DataStore.
+      const bare = join(dd, 'App-bbb', 'Index.noindex/DataStore');
+      await mkdir(bare, { recursive: true });
+      await writeFile(join(dd, 'App-bbb', 'info.plist'), plist(ws));
+      const newer = new Date('2026-09-01T00:00:00Z');
+      await utimes(bare, newer, newer);
+      expect(await findIndexStore(proj, { home })).toBe(bare);
     } finally {
       await rm(home, { recursive: true, force: true });
       await rm(proj, { recursive: true, force: true });

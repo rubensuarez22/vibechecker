@@ -260,6 +260,24 @@ describe('mergeExact (sintético)', () => {
     expect(graph.edges.has(edgeId(id(A, 'Sub.other'), id(B, 'Other'), 'uses'))).toBe(false);
   });
 
+  it('ronda real-app 1: `Other()` (referencia al tipo + llamada al init en la misma línea) es un solo uso', async () => {
+    const { graph } = await mergeExact(graphOf([...nodesA, ...nodesB()]), freshFacts, mtimes());
+    const c = graph.edges.get(edgeId(id(A, 'Sub.other'), id(B, 'Other'), 'creates'))!;
+    expect(c.evidence).toEqual({ file: A, line: 7 });
+    expect(c.moreEvidence).toBeUndefined();
+  });
+
+  it('ronda real-app 1: `let other: Other = Other()` son dos usos; cada ocurrencia extra cuenta', async () => {
+    const extra = [
+      occ('Other', A, 7, ['reference', 'containedBy'], { containerUsr: 'Sub.other' }),
+      occ('Other.g', A, 9, ['reference', 'call', 'calledBy', 'containedBy'], { containerUsr: 'Sub.f' }),
+    ];
+    const facts: ExactFacts = { ...freshFacts, occurrences: [...occurrences, ...extra] };
+    const { graph } = await mergeExact(graphOf([...nodesA, ...nodesB()]), facts, mtimes());
+    expect(graph.edges.get(edgeId(id(A, 'Sub.other'), id(B, 'Other'), 'creates'))!.moreEvidence).toEqual([{ file: A, line: 7 }]);
+    expect(graph.edges.get(edgeId(id(A, 'Sub.f()'), id(B, 'Other.g()'), 'calls'))!.moreEvidence).toEqual([{ file: A, line: 9 }]);
+  });
+
   it('referencias a propiedades y getters implícitos no generan aristas', async () => {
     const { graph } = await mergeExact(graphOf([...nodesA, ...nodesB()]), freshFacts, mtimes());
     expect([...graph.edges.values()].some((x) => x.to === id(A, 'Sub.x') || x.to === id(A, 'Sub.other'))).toBe(false);

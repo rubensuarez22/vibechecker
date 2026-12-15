@@ -2,6 +2,7 @@
 import type { ExactFacts, ExactOccurrence, ExactStatus, ExactSymbol } from '../lang/analyzer.js';
 import type { EdgeKind, Graph, GraphEdge, GraphNode, NodeId } from '../model/graph.js';
 import { edgeId, nodeId } from '../model/ids.js';
+import { absorbEvidence, byEvidence } from '../model/evidence.js';
 
 /** Cada cuántos elementos se cede el bucle de eventos (nunca bloquear > 50 ms). */
 const BATCH = 2000;
@@ -257,7 +258,9 @@ export async function mergeExact(
   const add = (from: NodeId, to: NodeId, kind: EdgeKind, o: ExactOccurrence): void => {
     if (selfOrAncestor(to, from)) return;
     const id = edgeId(from, to, kind);
-    if (exactEdges.has(id)) return; // la primera evidencia gana
+    const prev = exactEdges.get(id);
+    // la primera evidencia gana; los demás usos se guardan aparte
+    if (prev) { (prev.moreEvidence ??= []).push({ file: o.file, line: o.line }); return; }
     exactEdges.set(id, { id, from, to, kind, confidence: 'confirmed', evidence: { file: o.file, line: o.line } });
   };
 
@@ -323,8 +326,23 @@ export async function mergeExact(
   }
   // creates subsume a uses en el mismo (from, to)
   for (const [id, e] of exactEdges) {
-    if (e.kind === 'uses' && exactEdges.has(edgeId(e.from, e.to, 'creates'))) exactEdges.delete(id);
+    if (e.kind !== 'uses') continue;
+    const c = exactEdges.get(edgeId(e.from, e.to, 'creates'));
+    if (!c) continue;
+    // `Foo()` deja en el índice dos ocurrencias en la misma línea (el tipo y la llamada al init): es un
+    // solo uso. Cada evidencia de creates descuenta una de uses en su misma línea.
+    const left = new Map<string, number>();
+    for (const x of [c.evidence, ...(c.moreEvidence ?? [])]) left.set(`${x.file}\0${x.line}`, (left.get(`${x.file}\0${x.line}`) ?? 0) + 1);
+    const rest = [e.evidence, ...(e.moreEvidence ?? [])].filter((x) => {
+      const k = `${x.file}\0${x.line}`;
+      const n = left.get(k) ?? 0;
+      if (n > 0) { left.set(k, n - 1); return false; }
+      return true;
+    });
+    if (rest.length > 0) absorbEvidence(c, { ...e, evidence: rest[0]!, moreEvidence: rest.slice(1) });
+    exactEdges.delete(id);
   }
+  for (const e of exactEdges.values()) e.moreEvidence?.sort(byEvidence);
 
   // ---- grafo resultante
   const edges = new Map<string, GraphEdge>();

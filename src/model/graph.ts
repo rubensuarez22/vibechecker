@@ -35,6 +35,11 @@ export interface GraphEdge {
   confidence: Confidence;
   candidates?: NodeId[];
   evidence: { file: string; line: number };
+  /**
+   * Los demás usos que esta misma arista resume (mismo origen, destino y tipo), ordenados por
+   * archivo y línea; dos usos en una línea aparecen dos veces. Ausente si hay uno solo.
+   */
+  moreEvidence?: { file: string; line: number }[];
   awaitingConfirmation?: boolean;
 }
 

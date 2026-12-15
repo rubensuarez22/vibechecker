@@ -5,6 +5,7 @@ import type {
 import { edgeId, groupId, nodeId } from '../../model/ids.js';
 import { every, runSteps, type Steps } from '../../model/steps.js';
 import { TRAILING_LABEL } from './references.js';
+import { absorbEvidence, byEvidence } from '../../model/evidence.js';
 
 interface TypeInfo { id: NodeId; qualified: string; symbolKind: SymbolKind }
 interface Fn { id: NodeId; labels: string[] }
@@ -276,6 +277,8 @@ export function* resolveSteps(all: ReadonlyMap<string, FileFacts>, ctx: ResolveC
     const ambiguous = uniq.length > 1;
     const prev = edges.get(id);
     if (prev) {
+      // otro uso que la arista resume: cuenta como referencia aparte
+      (prev.moreEvidence ??= []).push({ file, line });
       // mismo id: si alguna es ambigua, se unen los candidatos; la primera evidencia se queda
       if (prev.confidence !== 'ambiguous' && !ambiguous) return;
       // atajos sin cambio: la misma lista, o una probable cuyo destino ya es el primer candidato
@@ -427,10 +430,16 @@ export function* resolveSteps(all: ReadonlyMap<string, FileFacts>, ctx: ResolveC
     }
   }
 
-  // creates subsume a uses en el mismo (from, to)
+  // creates subsume a uses en el mismo (from, to); sus usos pasan a la arista creates
   for (const [id, e] of edges) {
     if (due()) yield;
-    if (e.kind === 'uses' && edges.has(edgeId(e.from, e.to, 'creates'))) edges.delete(id);
+    if (e.kind !== 'uses') continue;
+    const c = edges.get(edgeId(e.from, e.to, 'creates'));
+    if (c) { absorbEvidence(c, e); edges.delete(id); }
+  }
+  for (const e of edges.values()) {
+    if (due()) yield;
+    if (e.moreEvidence) e.moreEvidence.sort(byEvidence);
   }
 
   // ---- origen de los grupos: production si algún descendiente lo es; si no, el más común

@@ -628,3 +628,30 @@ describe('ronda real-app 1: ámbito de los tipos anidados', () => {
     ]));
   });
 });
+
+describe('ronda real-app 1: cada uso queda como evidencia de la arista', () => {
+  it('dos usos en la misma línea y en otra línea del mismo miembro: tres evidencias en orden', () => {
+    const { edges } = graphOf({
+      'Repo.swift': 'struct Repo {}\n',
+      'A.swift': 'struct A {\n  func f(_ a: Repo, _ b: Repo) {\n    let c: Repo? = nil\n    _ = c\n  }\n}\n',
+    });
+    expect(edges).toHaveLength(1);
+    expect(edges[0]!.evidence).toEqual({ file: 'A.swift', line: 2 });
+    expect(edges[0]!.moreEvidence).toEqual([{ file: 'A.swift', line: 2 }, { file: 'A.swift', line: 3 }]);
+  });
+
+  it('argumento por defecto: el uso del parámetro y el init del valor por defecto cuentan los dos', () => {
+    const { edges } = graphOf({
+      'Repo.swift': 'struct Repo {}\n',
+      'A.swift': 'struct A {\n  func f(r: Repo = Repo()) {}\n}\n',
+    });
+    expect(shape(edges)).toEqual([{ from: 'A.swift#A.f(r:)', to: 'Repo.swift#Repo', kind: 'creates', confidence: 'probable' }]);
+    expect(edges[0]!.evidence).toEqual({ file: 'A.swift', line: 2 });
+    expect(edges[0]!.moreEvidence).toEqual([{ file: 'A.swift', line: 2 }]);
+  });
+
+  it('un solo uso: sin moreEvidence', () => {
+    const { edges } = graphOf({ 'Repo.swift': 'struct Repo {}\n', 'A.swift': 'struct A {\n  let r: Repo\n}\n' });
+    expect(edges[0]!.moreEvidence).toBeUndefined();
+  });
+});

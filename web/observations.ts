@@ -3,6 +3,7 @@
 import type { ProjectSnapshot } from '../src/core/snapshot.js';
 import type { Confidence, GraphEdge, NodeId, Origin, UnresolvedCall } from '../src/model/graph.js';
 import { unresolvedCallKey } from '../src/core/rules.js';
+import { allEvidence } from '../src/model/evidence.js';
 import { displayName, layerNameOf, nodesById, originPasses, typeIdOf, typeName, unresolvedName, VERB } from './names.js';
 
 export type ObservationKind = 'layer' | 'unresolved-layer' | 'cycle';
@@ -81,7 +82,8 @@ export function observations(s: ProjectSnapshot, origins: ReadonlySet<Origin>): 
       id: `layer:${key}`, kind: 'layer', title: `${fromName} ${verb} ${toName}`, fromName, verb, toName,
       fromId: typeIdOf(byId, first.from), toId: typeIdOf(byId, first.to), fromLayer, toLayer,
       subtitle: `Rompe capas: ${fromLayer} usa ${toLayer}`, confidence,
-      refs: g.edges.map((e) => ({ edgeId: e.id, file: e.evidence.file, line: e.evidence.line })).sort(byRef),
+      // una referencia por uso: cada arista resume todos los de su origen (evidence + moreEvidence)
+      refs: g.edges.flatMap((e) => allEvidence(e).map((x) => ({ edgeId: e.id, file: x.file, line: x.line }))).sort(byRef),
       candidates,
     });
   }

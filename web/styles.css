@@ -278,3 +278,125 @@ body {
 .vc-btn[aria-disabled="true"] { opacity: 0.6; cursor: default; }
 .vc-layer-row { display: flex; gap: 8px; }
 .vc-layer-row select { flex: 1; min-width: 0; }
+
+/* --- Ronda UX 1 (§12): tres columnas, Observaciones, vista aislada y enfoque ---------------- */
+#vc-main { display: grid; grid-template-columns: 320px minmax(0, 1fr) 336px; }
+#vc-main > .vc-canvas { min-height: 0; }
+.t-accent { color: var(--vc-accent); }
+
+/* Panel de Observaciones (§12.2) */
+#vc-observations {
+  position: relative; min-height: 0; overflow-y: auto; background: var(--vc-surface);
+  border-right: 1px solid var(--vc-border);
+}
+.vc-obs-toggle { display: none; }
+.vc-obs-body { display: flex; flex-direction: column; min-height: 100%; }
+.vc-obs-head { padding: 16px 16px 8px; }
+.vc-obs-title { margin: 0; font: 600 15px/20px var(--vc-font-sans); }
+.vc-obs-sub { margin: 2px 0 0; font: 400 11px/14px var(--vc-font-sans); }
+.vc-obs-list { list-style: none; margin: 0; padding: 0; outline: none; }
+.vc-obs-list li {
+  padding: 10px 16px 10px 13px; border-left: 3px solid transparent; cursor: pointer;
+}
+.vc-obs-list li:hover { background: color-mix(in srgb, var(--vc-surface-2) 60%, transparent); }
+.vc-obs-list li.selected { background: var(--vc-surface-2); border-left-color: var(--vc-accent); }
+.vc-obs-list:focus-visible li.active { outline: 2px solid var(--vc-accent); outline-offset: -2px; }
+.vc-obs-list .l1 { font: 400 13px/18px var(--vc-font-sans); overflow-wrap: anywhere; }
+.vc-obs-list .l1 .mono { font-weight: 500; }
+.vc-obs-list .l2, .vc-obs-list .l3 { font: 400 11px/16px var(--vc-font-sans); }
+.vc-obs-list .l3 { display: flex; align-items: center; gap: 6px; }
+.vc-link { color: var(--vc-accent); cursor: pointer; }
+.vc-link:hover { text-decoration: underline; }
+.vc-obs-empty { padding: 8px 16px 16px; }
+.vc-obs-empty p { margin: 0 0 2px; }
+.vc-obs-sec { margin-top: 8px; padding: 12px 16px; border-top: 1px solid color-mix(in srgb, var(--vc-border) 50%, transparent); }
+.vc-obs-sechead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.vc-obs-sechead h3 { margin: 0; font: 600 13px/18px var(--vc-font-sans); }
+.vc-obs-changes { margin-top: 8px; }
+.vc-obs-foot { margin: auto 0 0; padding: 12px 16px 16px; }
+
+/* Por debajo de 1200 px el panel se pliega a una barra de 44 px y se abre encima del lienzo */
+@media (max-width: 1199px) {
+  #vc-main { grid-template-columns: 44px minmax(0, 1fr) 336px; }
+  #vc-observations { overflow: visible; }
+  .vc-obs-toggle {
+    display: block; width: 44px; min-height: 44px; padding: 0; font: 500 13px/18px var(--vc-font-sans);
+    color: var(--vc-text); background: transparent; border: 0; cursor: pointer;
+  }
+  .vc-obs-toggle:focus-visible { outline-offset: -3px; }
+  .vc-obs-body { display: none; }
+  #vc-observations.open .vc-obs-body {
+    display: flex; position: absolute; z-index: 30; left: 44px; top: 0; bottom: 0; width: 320px; min-height: 0;
+    overflow-y: auto; background: var(--vc-surface); border: 1px solid var(--vc-border); border-width: 0 1px;
+  }
+}
+
+/* Rotulación, chip del enfoque y vista aislada (§12.3, §12.5, §12.6) */
+.vc-canvas-lettering {
+  position: absolute; z-index: 4; left: 16px; top: 12px; margin: 0; padding: 2px 4px; pointer-events: none;
+  font: 500 11px/14px var(--vc-font-sans); text-transform: uppercase; letter-spacing: 0.08em; color: var(--vc-text);
+  background: color-mix(in srgb, var(--vc-bg) 85%, transparent);
+}
+.vc-canvas-lettering:empty { display: none; }
+.vc-chip {
+  position: absolute; z-index: 4; left: 16px; bottom: 16px; margin: 0; padding: 4px 10px; pointer-events: none;
+  font: 400 11px/14px var(--vc-font-sans); background: var(--vc-surface); border: 1px solid var(--vc-border); border-radius: 2px;
+}
+.vc-iso { position: absolute; inset: 0; z-index: 4; pointer-events: none; }
+.vc-iso-exit { position: absolute; right: 16px; top: 10px; pointer-events: auto; }
+.vc-rule {
+  position: absolute; left: 16px; right: 16px; bottom: 16px; max-width: 640px; padding: 10px 12px; pointer-events: auto;
+  background: var(--vc-surface); border: 1px solid var(--vc-text);
+}
+.vc-rule p { margin: 0; }
+.vc-rule .vc-lettering { margin-bottom: 4px; }
+.iso-mode .vc-node:not(.iso) { display: none; }
+.vc-node.dim { opacity: 0.28; }
+.vc-node.ctx { opacity: 0.35; }
+
+/* Nota anclada al origen (§12.5) */
+.vc-note {
+  position: absolute; left: 0; top: 0; width: 300px; white-space: normal; transform-origin: 0 0;
+  padding: 10px 12px 10px 14px; background: var(--vc-surface); color: var(--vc-text);
+  border: 1px solid var(--vc-red); border-left-width: 3px; font: 400 13px/18px var(--vc-font-sans);
+}
+.vc-note p { margin: 0 0 4px; }
+.vc-note p:last-child { margin-bottom: 0; }
+.vc-note .small { font-size: 11px; line-height: 14px; }
+.vc-note-title { font-weight: 600; color: var(--vc-red); }
+.vc-guide { position: absolute; left: 0; top: 0; height: 1px; background: var(--vc-red); transform-origin: 0 0; }
+.vc-guide-dot { position: absolute; left: 0; top: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--vc-red); }
+
+/* Inspector de una observación (§12.4) */
+.vc-where + .vc-where { margin-top: 10px; }
+.vc-where p { margin: 0; }
+.vc-code {
+  list-style: none; margin: 4px 0 0; padding: 6px 0; overflow-x: auto; font: 400 11px/16px var(--vc-font-mono);
+  background: var(--vc-surface-2); border: 1px solid color-mix(in srgb, var(--vc-border) 60%, transparent);
+}
+.vc-code li { display: flex; gap: 10px; padding: 0 8px; white-space: pre; }
+.vc-code .n { flex: none; min-width: 2ch; text-align: right; color: var(--vc-muted); }
+.vc-code li.culprit { background: var(--vc-red-bg); color: var(--vc-red); }
+.vc-code li.culprit .n { color: inherit; }
+.vc-linkbtn {
+  font: inherit; color: var(--vc-accent); background: none; border: 0; padding: 0; min-height: 20px;
+  cursor: pointer; text-decoration: underline;
+}
+.vc-certainty { display: flex; align-items: center; gap: 6px; }
+.vc-certainty strong { font-weight: 500; }
+
+/* Barra en una fila (§12.6): cápsula de certeza y Filtros */
+.vc-search { flex: 0 1 220px; min-width: 140px; }
+.vc-certainty-chip {
+  margin: 0; padding: 3px 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+  background: var(--vc-surface-2); border: 1px solid color-mix(in srgb, var(--vc-border) 70%, transparent); border-radius: 12px;
+}
+.vc-certainty-chip strong { font-weight: 600; }
+.vc-filters-box { position: relative; flex: none; }
+.vc-popover {
+  position: absolute; z-index: 20; right: 0; top: 36px; min-width: 220px; padding: 10px 12px;
+  background: var(--vc-surface); border: 1px solid var(--vc-border); border-radius: 2px;
+}
+.vc-popover[hidden] { display: none; }
+.vc-popover .vc-filters { flex-direction: column; align-items: flex-start; gap: 4px; border: 0; margin: 0 0 6px; padding: 0; }
+.vc-popover legend { padding: 0; margin-bottom: 4px; }

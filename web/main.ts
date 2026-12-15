@@ -8,11 +8,14 @@ import '@fontsource/ibm-plex-mono/latin-500.css';
 import './styles.css';
 import { applyPatch, type ProjectSnapshot, type SnapshotPatch } from '../src/core/snapshot.js';
 import type { NodeId } from '../src/model/graph.js';
-import { ApiError, getSnapshot } from './api.js';
+import { ApiError, getSnapshot, post } from './api.js';
 import { createPatchSync, failureNotice, reconnectDelay, retryDelay, RECONNECT_BASE_MS } from './sync.js';
-import { createCanvas, type Canvas } from './canvas.js';
+import { createCanvas, type Canvas, type Selection } from './canvas.js';
 import { createTopbar } from './topbar.js';
 import { createInspector } from './inspector.js';
+import { createObservationsPanel } from './observationsPanel.js';
+import { observations, type Observation } from './observations.js';
+import { focusNote, isolatedScene, isolatedView } from './focus.js';
 import { breadcrumb } from './view.js';
 
 type ServerMessage =
@@ -79,6 +82,11 @@ const errorText = (e: unknown): string => (e instanceof Error ? e.message : Stri
 function start(): void {
   let canvas: Canvas | null = null;
   let snapshot: ProjectSnapshot | null = null;
+  // Observaciones (estilo-elegido §12): la lista, la elegida y la última selección del mapa completo
+  let obs: Observation[] = [];
+  let selectedObs: string | null = null;
+  let lastScene = '';
+  let lastSel: Selection = null;
   // barra e inspector se montan antes que el lienzo, para que mida su tamaño final
   const topbar = createTopbar(document.getElementById('vc-topbar')!, {
     choose(id) {
@@ -89,9 +97,90 @@ function start(): void {
     },
     setOrigins(origins) {
       canvas?.setOrigins(origins);
+      refreshObservations();
     },
   });
   const inspector = createInspector(document.getElementById('vc-inspector')!);
+
+  /** Abre el editor en una referencia: en su archivo y su línea. */
+  const openRef = (o: Observation, i: number): Promise<void> => {
+    const s = snapshot;
+    const r = o.refs[i];
+    if (!s || !r) return Promise.reject(new Error('La referencia ya no existe'));
+    const from = r.edgeId ? s.edges.find((e) => e.id === r.edgeId)?.from : undefined;
+    const node = [from, o.fromId].map((id) => s.nodes.find((n) => n.id === id)).find((n) => n?.file === r.file)
+      ?? s.nodes.find((n) => n.file === r.file && n.kind !== 'group');
+    if (!node) return Promise.reject(new Error(`No se encontró ${r.file} en el proyecto`));
+    return post('/api/open', { nodeId: node.id, line: r.line }).then(() => undefined);
+  };
+  /** Nivel abierto más profundo (cabecera del panel), o el nombre del proyecto. */
+  const levelName = (): string => {
+    const s = snapshot!;
+    let best = '';
+    let depth = -1;
+    for (const id of canvas?.getViewState().expanded ?? []) {
+      const b = breadcrumb(s, id);
+      if (b.length > depth) {
+        depth = b.length;
+        best = b[b.length - 1]?.label ?? '';
+      }
+    }
+    if (best) return best;
+    const root = s.root.replace(/\/+$/, '');
+    return root.slice(root.lastIndexOf('/') + 1) || root;
+  };
+  const panel = createObservationsPanel(document.getElementById('vc-observations')!, {
+    select: (id) => chooseObservation(id),
+    open: (o, i) => {
+      openRef(o, i).catch((e: unknown) => showNotice(`No se pudo abrir el editor: ${errorText(e)}`));
+    },
+  });
+  const updatePanel = (): void => {
+    if (snapshot) panel.update(snapshot, obs, selectedObs, levelName());
+  };
+  /** Vista aislada e inspector de la observación elegida (solo se redibuja si su escena cambió). */
+  const showSelected = (fresh: boolean): void => {
+    const s = snapshot;
+    const i = obs.findIndex((o) => o.id === selectedObs);
+    const o = obs[i];
+    if (!s || !canvas || !o) return;
+    const scene = isolatedScene(s, o, isolatedView(s, o, topbar.origins()), i + 1, obs.length);
+    const key = JSON.stringify(scene);
+    if (fresh || key !== lastScene || !canvas.isIsolated()) {
+      canvas.showIsolated(scene);
+      lastScene = key;
+    }
+    inspector.showObservation(o, i + 1, obs.length, {
+      open: openRef,
+      next: () => chooseObservation(obs[(i + 1) % obs.length]!.id),
+    });
+  };
+  const leaveObservation = (): void => {
+    selectedObs = null;
+    lastScene = '';
+    inspector.setSelection(lastSel);
+  };
+  const chooseObservation = (id: string | null): void => {
+    if (id === null) {
+      if (selectedObs === null) return;
+      leaveObservation();
+      canvas?.showFull();
+    } else {
+      selectedObs = id;
+      showSelected(true);
+    }
+    updatePanel();
+  };
+  const refreshObservations = (): void => {
+    if (!snapshot) return;
+    obs = observations(snapshot, topbar.origins());
+    if (selectedObs !== null && !obs.some((o) => o.id === selectedObs)) {
+      leaveObservation();
+      canvas?.showFull();
+    }
+    if (selectedObs !== null) showSelected(false);
+    updatePanel();
+  };
   window.addEventListener('vc:branch-changed', (ev) => {
     const { from, to } = (ev as VcEvents['vc:branch-changed']).detail;
     topbar.showBranch(from, to);
@@ -114,11 +203,18 @@ function start(): void {
       canvas.onRender((g) => {
         topbar.setGraph(g);
         inspector.setGraph(g);
+        updatePanel();
       });
       canvas.onSelect((sel) => {
+        lastSel = sel;
         topbar.setSelected(sel?.kind === 'node' ? sel.node.id : null);
-        inspector.setSelection(sel);
+        if (selectedObs === null) inspector.setSelection(sel);
       });
+      canvas.onExitIsolated(() => {
+        leaveObservation();
+        updatePanel();
+      });
+      canvas.setNoteProvider((groups) => focusNote(obs, groups));
       (window as unknown as { vibechecker?: { canvas: Canvas; snapshot: () => ProjectSnapshot | null } }).vibechecker = {
         canvas,
         snapshot: () => snapshot,
@@ -126,6 +222,7 @@ function start(): void {
     } else canvas.update(next, changed);
     topbar.setSnapshot(next);
     inspector.setSnapshot(next);
+    refreshObservations();
     emit('vc:snapshot', { snapshot: next });
   };
 

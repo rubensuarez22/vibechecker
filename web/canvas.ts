@@ -5,11 +5,12 @@ import fcose from 'cytoscape-fcose';
 import type { ProjectSnapshot } from '../src/core/snapshot.js';
 import type { NodeId, Origin } from '../src/model/graph.js';
 import {
-  DEFAULT_ORIGINS, edgeLabels, HEALTH_WORD, healthSummary, laneTitle, nodeSubtitle, openGroupLine, visibleGraph,
-  type ViewEdge, type ViewNode, type ViewState,
+  breadcrumb, DEFAULT_ORIGINS, edgeLabels, guessNotice, HEALTH_WORD, healthSummary, laneTitle, nodeSubtitle, openGroupLine,
+  visibleGraph, type ViewEdge, type ViewNode, type ViewState,
 } from './view.js';
+import { focusSet, type FocusNote, type IsolatedScene } from './focus.js';
 
-import { isTyping } from './dom.js';
+import { h, isTyping } from './dom.js';
 
 cytoscape.use(fcose);
 
@@ -28,6 +29,15 @@ export interface Canvas {
   select(id: NodeId | null): void;
   onSelect(cb: SelectListener): () => void;
   onRender(cb: RenderListener): () => void;
+  /** Vista aislada de una observación (§12.3): solo sus nodos, ya colocados. */
+  showIsolated(scene: IsolatedScene): void;
+  /** Vuelve al mapa completo (no avisa a `onExitIsolated`). */
+  showFull(): void;
+  isIsolated(): boolean;
+  /** Esc o «Ver mapa completo» en la vista aislada. */
+  onExitIsolated(cb: () => void): () => void;
+  /** Nota del enfoque (§12.5) para los `edgeIds` de las flechas que rompen capas y quedan enfocadas. */
+  setNoteProvider(fn: (groups: string[][]) => FocusNote | null): void;
   destroy(): void;
 }
 
@@ -43,6 +53,11 @@ const COMPOUND_PADDING = 36;
 const FIT_MAX_ZOOM = 1.25;
 const AMBIGUOUS_PAD = 7; // con 11 px de texto, la etiqueta «?» mide ≥ 20 × 20 px a zoom 1
 const MIN_TARGET_PX = 20;
+const REFRAME_PADDING = 48;
+const REFRAME_MS = 250;
+const NOTE_W = 300;
+const NOTE_GAP = 24;
+const GUIDE_FROM_SOURCE = 16;
 
 /** Relleno de la etiqueta «?» para que su objetivo de clic mida ≥ 20 px en pantalla a cualquier zoom. */
 const ambiguousPadFor = (zoom: number): number => Math.max(AMBIGUOUS_PAD, Math.ceil((MIN_TARGET_PX / zoom - 11) / 2));
@@ -187,6 +202,13 @@ function buildStyle(t: Tokens, ambiguousPad: number): cytoscape.StylesheetJson {
       selector: 'edge:selected',
       style: { 'line-color': t.accent, 'target-arrow-color': t.accent, 'text-border-color': t.accent, 'z-index': 10 },
     },
+    // enfoque «Corte» (§12.5) y vista aislada (§12.3): solo cambia la opacidad, nunca el color
+    { selector: '.vc-dim', style: { opacity: 0.28 } },
+    { selector: '.vc-context', style: { opacity: 0.35 } },
+    { selector: '.vc-off', style: { display: 'none' } },
+    { selector: 'node.iso-origin, node.iso-target', style: { 'border-color': t.red, 'border-width': 1.5 } },
+    { selector: 'node.iso-origin', style: { 'outline-color': t.accent, 'outline-width': 2, 'outline-offset': 4, 'outline-opacity': 1 } },
+    { selector: 'edge.iso', style: { 'source-text-offset': 12 } },
   ];
   return style as unknown as cytoscape.StylesheetJson;
 }
@@ -210,7 +232,20 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
   const live = document.createElement('div');
   live.className = 'vc-sr';
   live.setAttribute('aria-live', 'polite');
-  container.append(cyEl, labels, live);
+  // rotulación del lienzo (§12.6), chip del enfoque (§12.5) y adornos de la vista aislada (§12.3)
+  const mapLettering = h('p', { class: 'vc-canvas-lettering', 'aria-hidden': 'true' });
+  const chip = h('p', { class: 'vc-chip', hidden: true });
+  const isoLettering = h('p', { class: 'vc-canvas-lettering' });
+  const isoExit = h('button', { type: 'button', class: 'vc-btn vc-iso-exit', 'aria-keyshortcuts': 'Escape' }, 'Ver mapa completo');
+  const isoRuleText = h('p', {});
+  const isoRule = h('div', { class: 'vc-rule', role: 'note' }, h('p', { class: 'vc-lettering' }, 'Regla'), isoRuleText);
+  const isoChrome = h('div', { class: 'vc-iso', hidden: true }, isoLettering, isoExit, isoRule);
+  // nota anclada: vive en la capa de etiquetas (coordenadas del dibujo)
+  const note = h('div', { class: 'vc-note', hidden: true });
+  const guide = h('div', { class: 'vc-guide', hidden: true });
+  const dot = h('div', { class: 'vc-guide-dot', hidden: true });
+  inner.append(guide, dot, note);
+  container.append(cyEl, labels, mapLettering, chip, isoChrome, live);
 
   let snapshot = initial;
   const state: ViewState = { expanded: new Set(), origins: new Set(DEFAULT_ORIGINS), selected: null };
@@ -226,6 +261,16 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
   let zone: 'in' | 'mid' | 'out' = 'mid';
   let ambiguousPad = AMBIGUOUS_PAD;
   let tokens = readTokens();
+  /** Escena de la vista aislada; null en el mapa completo. */
+  let iso: IsolatedScene | null = null;
+  /** Llegó una foto (o cambió el filtro) mientras se veía la vista aislada: se repinta al volver. */
+  let dirty = false;
+  let savedView: { zoom: number; pan: cytoscape.Position } | null = null;
+  const isoLabels = new Map<string, HTMLElement>();
+  const exitListeners = new Set<() => void>();
+  let noteProvider: ((groups: string[][]) => FocusNote | null) | null = null;
+  /** Flecha de la que cuelga la nota del enfoque. */
+  let noteEdge: string | null = null;
 
   const cy: Core = cytoscape({
     container: cyEl,
@@ -256,7 +301,93 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
     }
     if (sel?.kind === 'node') live.textContent = `Seleccionado: ${describeNode(sel.node)}`;
     else if (sel?.kind === 'edge') live.textContent = 'Flecha seleccionada';
+    applyFocus();
     for (const cb of selectListeners) cb(sel);
+  };
+
+  // --- enfoque «Corte» (§12.5): lo que no está a un salto baja a 0,28 -------------------------
+  const applyFocus = (): void => {
+    const target = state.selected !== null ? { kind: 'node' as const, id: state.selected }
+      : selectedEdge !== null ? { kind: 'edge' as const, id: selectedEdge } : null;
+    const f = iso ? null : focusSet(current, target);
+    cy.batch(() => {
+      cy.elements('.vc-dim').removeClass('vc-dim');
+      if (!f) return;
+      // la opacidad de un padre se multiplica en sus hijos: solo se atenúa el más alto
+      cy.nodes().forEach((n) => {
+        const parent = n.parent();
+        if (!f.nodes.has(n.id()) && (parent.empty() || f.nodes.has(parent.first().id()))) n.addClass('vc-dim');
+      });
+      cy.edges().forEach((e) => {
+        if (!f.edges.has(e.id())) e.addClass('vc-dim');
+      });
+    });
+    for (const [id, el] of labelEls) el.classList.toggle('dim', f !== null && !f.nodes.has(id));
+    if (f && target) {
+      const label = (id: NodeId): string => viewById.get(id)?.label ?? id;
+      const e = target.kind === 'edge' ? edgeById.get(target.id) : undefined;
+      chip.textContent = `Enfocado en ${target.kind === 'node' ? label(target.id) : e ? `${label(e.from)} → ${label(e.to)}` : ''} · Esc muestra todo`;
+      chip.hidden = false;
+    } else chip.hidden = true;
+    // una sola nota: la de la primera flecha enfocada que rompe capas
+    noteEdge = null;
+    let content: FocusNote | null = null;
+    if (f && noteProvider) {
+      const viol = current.edges.filter((x) => x.violation && f.edges.has(x.id));
+      const anchor = viol.find((x) => noteProvider!([x.edgeIds ?? []]) !== null);
+      if (anchor) {
+        noteEdge = anchor.id;
+        content = noteProvider([anchor.edgeIds ?? [], ...viol.filter((x) => x !== anchor).map((x) => x.edgeIds ?? [])]);
+      }
+    }
+    renderNote(content);
+  };
+
+  const renderNote = (n: FocusNote | null): void => {
+    note.hidden = guide.hidden = dot.hidden = n === null;
+    if (n === null) {
+      note.replaceChildren();
+      return;
+    }
+    note.replaceChildren(
+      h('p', { class: 'vc-note-title' }, n.title),
+      h('p', {}, n.what),
+      h('p', {}, h('span', { class: 'mono t-accent' }, `${n.file}:${n.line}`), h('span', { class: 'vc-muted' }, ` · ${n.word}`)),
+      h('p', { class: 'vc-muted small' }, n.short),
+    );
+    if (n.more > 0) note.append(h('p', { class: 'vc-muted small' }, `+${n.more} más en el inspector`));
+    live.textContent = `${live.textContent ?? ''} ${n.title}. ${n.what}`.trim();
+    placeNote();
+  };
+
+  /** La nota va al lado libre del origen (abajo, arriba, izquierda, derecha) con una guía hasta la flecha. */
+  const placeNote = (): void => {
+    if (note.hidden || noteEdge === null) return;
+    const edge = cy.getElementById(noteEdge);
+    if (edge.empty() || !edge.isEdge()) return;
+    const src = edge.source();
+    const bb = src.boundingBox({ includeLabels: false, includeOverlays: false } as cytoscape.BoundingBoxOptions);
+    const nh = note.offsetHeight;
+    const others = cy.nodes().filter((m) => !m.isParent() && m.id() !== src.id() && m.visible()).map((m) => m.boundingBox({}));
+    const cands = [
+      { x: bb.x1, y: bb.y2 + NOTE_GAP },
+      { x: bb.x1, y: bb.y1 - NOTE_GAP - nh },
+      { x: bb.x1 - NOTE_GAP - NOTE_W, y: bb.y1 },
+      { x: bb.x2 + NOTE_GAP, y: bb.y1 },
+    ];
+    const covers = (c: { x: number; y: number }): boolean =>
+      others.some((o) => !(c.x + NOTE_W < o.x1 || c.x > o.x2 || c.y + nh < o.y1 || c.y > o.y2));
+    const pos = cands.find((c) => !covers(c)) ?? cands[0]!;
+    note.style.transform = `translate(${pos.x}px, ${pos.y}px)`;
+    const a = edge.sourceEndpoint();
+    const b = edge.targetEndpoint();
+    const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    const t = Math.min(GUIDE_FROM_SOURCE, len / 2);
+    const p = { x: a.x + ((b.x - a.x) * t) / len, y: a.y + ((b.y - a.y) * t) / len };
+    dot.style.transform = `translate(${p.x - 3.5}px, ${p.y - 3.5}px)`;
+    const q = { x: Math.min(Math.max(p.x, pos.x), pos.x + NOTE_W), y: Math.min(Math.max(p.y, pos.y), pos.y + nh) };
+    guide.style.width = `${Math.hypot(p.x - q.x, p.y - q.y)}px`;
+    guide.style.transform = `translate(${q.x}px, ${q.y}px) rotate(${Math.atan2(p.y - q.y, p.x - q.x)}rad)`;
   };
 
   let syncing = false;
@@ -301,7 +432,7 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
   });
   // tocar el fondo deselecciona
   cy.on('tap', (ev) => {
-    if (ev.target === cy) select(null);
+    if (ev.target === cy && !iso) select(null);
   });
   cy.on('dbltap', 'node', (ev) => {
     const n = viewById.get((ev.target as NodeSingular).id());
@@ -321,7 +452,7 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
   };
   const placeLabels = (): void => {
     labelsFrame = 0;
-    for (const [id, el] of labelEls) {
+    for (const [id, el] of [...labelEls, ...isoLabels]) {
       const node = cy.getElementById(id);
       if (node.empty()) continue;
       if (node.isParent()) {
@@ -338,6 +469,7 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
         el.style.height = `${h}px`;
       }
     }
+    placeNote();
     syncViewport();
   };
   const scheduleLabels = (): void => {
@@ -455,6 +587,35 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
     });
   };
 
+  /**
+   * Reencuadre (§12.3, §12.6): el contenido con 48 px de margen, sin pasar del zoom máximo de encuadre.
+   * 250 ms con animación, o al instante con `prefers-reduced-motion`. No abre ni cierra nada.
+   */
+  let reframeTimer: ReturnType<typeof setTimeout> | undefined;
+  const reframe = (eles: cytoscape.CollectionReturnValue): void => {
+    if (eles.empty()) return;
+    const bb = eles.boundingBox({});
+    const w = cy.width();
+    const hgt = cy.height();
+    const fitZoom = Math.min((w - 2 * REFRAME_PADDING) / Math.max(bb.w, 1), (hgt - 2 * REFRAME_PADDING) / Math.max(bb.h, 1));
+    const zoom = Math.max(cy.minZoom(), Math.min(FIT_MAX_ZOOM, fitZoom));
+    const pan = { x: w / 2 - (zoom * (bb.x1 + bb.x2)) / 2, y: hgt / 2 - (zoom * (bb.y1 + bb.y2)) / 2 };
+    cy.stop();
+    if (reframeTimer !== undefined) clearTimeout(reframeTimer);
+    if (prefersReducedMotion()) {
+      programmaticView(() => cy.viewport({ zoom, pan }));
+      return;
+    }
+    programmatic = true;
+    cy.animate({ zoom, pan }, { duration: REFRAME_MS, easing: 'ease-in-out-cubic' });
+    reframeTimer = setTimeout(() => {
+      reframeTimer = undefined;
+      programmatic = false;
+      zone = zoneOf(cy.zoom());
+      updateAmbiguousPadding();
+    }, REFRAME_MS + 50);
+  };
+
   const runLayout = (randomize: boolean, after?: () => void): void => {
     if (cy.elements().empty()) return;
     const layout = cy.layout({
@@ -480,7 +641,7 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
    * 'init': layout completo; 'view' (abrir/cerrar, filtro): layout incremental si hay nodos nuevos;
    * 'patch': sin layout, los nodos nuevos se colocan junto a su padre o vecinos.
    */
-  const render = (reason: 'init' | 'view' | 'patch', focus?: NodeId): void => {
+  const render = (reason: 'init' | 'view' | 'patch', focus?: NodeId, fit: 'keep' | 'reframe' = 'keep'): void => {
     const g = visibleGraph(snapshot, state);
     const prevPositions = new Map<NodeId, cytoscape.Position>();
     // posición de referencia para hijos que aparecen al abrir: la del nodo que se abrió
@@ -573,10 +734,13 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
     viewById = new Map(g.nodes.map((n) => [n.id, n]));
     edgeById = new Map(g.edges.map((e) => [e.id, e]));
 
+    const after = focus === undefined ? undefined
+      : fit === 'reframe' ? () => reframe(cy.getElementById(focus)) : () => keepInView(focus);
     if (reason === 'init') runLayout(true, () => programmaticView(() => fitCapped(cy.elements(), FIT_MAX_ZOOM)));
-    else if (reason === 'view' && added.length > 0) runLayout(false, focus ? () => keepInView(focus) : undefined);
-    else if (reason === 'view' && focus) keepInView(focus);
+    else if (reason === 'view' && added.length > 0) runLayout(false, after);
+    else if (reason === 'view' && after) after();
     scheduleLabels();
+    updateLettering();
 
     // la selección sigue si su elemento sigue visible
     if (state.selected !== null && !viewById.has(state.selected)) select(null);
@@ -584,6 +748,120 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
     else emitSelect();
     for (const cb of renderListeners) cb(g);
   };
+
+  /** Rotulación arriba a la izquierda: ruta del nivel abierto y, si hace falta, «capas adivinadas por carpeta». */
+  const updateLettering = (): void => {
+    let deepest: NodeId | null = null;
+    let depth = -1;
+    for (const n of current.nodes) {
+      if (!n.expanded || n.isLane) continue;
+      const d = breadcrumb(snapshot, n.id).length;
+      if (d > depth) {
+        depth = d;
+        deepest = n.id;
+      }
+    }
+    const root = snapshot.root.replace(/\/+$/, '');
+    const crumbs = [root.slice(root.lastIndexOf('/') + 1) || root, ...(deepest ? breadcrumb(snapshot, deepest).map((c) => c.label) : [])];
+    mapLettering.textContent = guessNotice(snapshot, current, crumbs);
+  };
+
+  // --- vista aislada (§12.3) -----------------------------------------------------------------
+  const clearIso = (): void => {
+    cy.elements('.iso').remove();
+    for (const el of isoLabels.values()) el.remove();
+    isoLabels.clear();
+  };
+  const isoLabel = (id: string, cls: string, html: string): HTMLElement => {
+    const el = document.createElement('div');
+    el.className = `vc-node iso ${cls}`;
+    el.innerHTML = html;
+    el.style.width = 'auto';
+    inner.append(el);
+    isoLabels.set(id, el);
+    return el;
+  };
+  const textWidth = (el: HTMLElement): number => Math.max(0, ...Array.from(el.children).map((c) => (c as HTMLElement).scrollWidth));
+
+  const showIsolated = (scene: IsolatedScene): void => {
+    if (!iso) {
+      savedView = { zoom: cy.zoom(), pan: { ...cy.pan() } };
+      cy.elements().addClass('vc-off');
+      inner.classList.add('iso-mode');
+      chip.hidden = true;
+      renderNote(null);
+    }
+    iso = scene;
+    clearIso();
+    const laneIds = scene.lanes.map((_, i) => `iso:lane:${i}`);
+    const laneEls = scene.lanes.map((l, i) => isoLabel(laneIds[i]!, 'group open', `<div class="l1">${esc(l.name)}</div>`));
+    const nodeEls = scene.nodes.map((n) => isoLabel(`iso:${n.id}`, `leaf${n.role === 'context' ? ' ctx' : ''}`,
+      `<div class="l1"><span class="name">${esc(n.name)}</span></div>${n.sub ? `<div class="l2">${esc(n.sub)}</div>` : ''}`));
+    cy.batch(() => {
+      scene.lanes.forEach((l, i) => {
+        const need = textWidth(laneEls[i]!) + 24;
+        cy.add({
+          group: 'nodes', data: { id: laneIds[i], w: GROUP_W, h: GROUP_H, minW: need, label: l.name },
+          classes: ['iso', 'lane', `layer-${l.layer}`], selectable: false,
+        });
+      });
+      scene.nodes.forEach((n, i) => {
+        const w = Math.max(TYPE_MIN_W, textWidth(nodeEls[i]!) + 24);
+        cy.add({
+          group: 'nodes',
+          data: { id: `iso:${n.id}`, parent: n.lane === undefined ? undefined : laneIds[n.lane], w, h: TYPE_H, minW: 0, label: n.name },
+          position: { x: n.x, y: n.y },
+          classes: ['iso', `iso-${n.role}`, ...(n.role === 'context' ? ['vc-context'] : [])],
+          selectable: false,
+        });
+      });
+      for (const e of scene.edges) {
+        cy.add({
+          group: 'edges',
+          data: { id: e.id, source: `iso:${e.from}`, target: `iso:${e.to}`, label: e.midLabel, sourceLabel: e.sourceLabel },
+          classes: [e.confidence, 'iso', ...(e.violation ? ['violation'] : []), ...(e.role === 'context' ? ['vc-context'] : []),
+            ...(e.midLabel === '↻ ciclo' ? ['cycle'] : [])],
+          selectable: false,
+        });
+      }
+    });
+    isoLettering.textContent = scene.lettering;
+    isoRuleText.textContent = scene.rule;
+    isoChrome.hidden = false;
+    mapLettering.hidden = true;
+    scheduleLabels();
+    reframe(cy.elements('.iso'));
+    live.textContent = `${scene.lettering}. ${scene.rule}`;
+  };
+
+  const showFull = (): void => {
+    if (!iso) return;
+    iso = null;
+    clearIso();
+    cy.elements('.vc-off').removeClass('vc-off');
+    inner.classList.remove('iso-mode');
+    isoChrome.hidden = true;
+    mapLettering.hidden = false;
+    if (savedView) {
+      const v = savedView;
+      programmaticView(() => cy.viewport({ zoom: v.zoom, pan: v.pan }));
+      savedView = null;
+    }
+    if (dirty) {
+      dirty = false;
+      render('patch');
+    } else emitSelect();
+    scheduleLabels();
+  };
+  const exitIsolated = (): void => {
+    if (!iso) return;
+    showFull();
+    for (const cb of exitListeners) cb();
+  };
+  isoExit.addEventListener('click', () => {
+    exitIsolated();
+    container.focus({ preventScroll: true });
+  });
 
   // --- pulso de «modificado» (§7) ------------------------------------------------------------
   const tickPulse = (): void => {
@@ -665,7 +943,7 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
     } else zone = 'mid';
   };
   cy.on('zoom', () => {
-    if (programmatic) return; // encuadres propios: no abren ni cierran nada
+    if (programmatic || iso) return; // encuadres propios y vista aislada: no abren ni cierran nada
     if (zoomTimer !== undefined) clearTimeout(zoomTimer);
     zoomTimer = setTimeout(() => {
       updateAmbiguousPadding();
@@ -679,6 +957,7 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
   };
   const order = (): NodeId[] => current.nodes.filter((n) => !n.isLane).map((n) => n.id);
   const onCanvasKey = (ev: KeyboardEvent): void => {
+    if (iso) return;
     const ids = order();
     if (ids.length === 0) return;
     const cur = state.selected;
@@ -729,7 +1008,8 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
   const onDocKey = (ev: KeyboardEvent): void => {
     if (ev.key !== 'Escape') return;
     if (isTyping(ev.target)) return;
-    select(null);
+    if (iso) exitIsolated();
+    else select(null);
   };
   document.addEventListener('keydown', onDocKey);
 
@@ -747,7 +1027,7 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
   const toggleExpanded = (id: NodeId): void => {
     if (state.expanded.has(id)) state.expanded.delete(id);
     else state.expanded.add(id);
-    render('view', id);
+    render('view', id, 'reframe');
   };
 
   render('init');
@@ -756,6 +1036,10 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
     update(s, changed) {
       const prev = snapshot;
       snapshot = s;
+      if (iso) {
+        dirty = true;
+        return;
+      }
       render('patch');
       if (changed && changed.size > 0) {
         const byId = new Map<NodeId, { parent: NodeId | null }>();
@@ -772,13 +1056,15 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
     },
     setOrigins(origins) {
       state.origins = new Set(origins);
-      render('view');
+      if (iso) dirty = true;
+      else render('view');
     },
     getViewState() {
       return { expanded: new Set(state.expanded), origins: new Set(state.origins), selected: state.selected };
     },
     toggleExpanded,
     expandAndSelect(ancestors, id) {
+      exitIsolated();
       let opened = false;
       for (const a of ancestors) {
         if (!state.expanded.has(a)) {
@@ -789,7 +1075,21 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
       if (opened) render('view', ancestors[ancestors.length - 1]);
       select(id, { reveal: true });
     },
-    select: (id) => select(id, { reveal: true }),
+    select: (id) => {
+      exitIsolated();
+      select(id, { reveal: true });
+    },
+    showIsolated,
+    showFull,
+    isIsolated: () => iso !== null,
+    onExitIsolated(cb) {
+      exitListeners.add(cb);
+      return () => exitListeners.delete(cb);
+    },
+    setNoteProvider(fn) {
+      noteProvider = fn;
+      if (!iso) applyFocus();
+    },
     onSelect(cb) {
       selectListeners.add(cb);
       return () => selectListeners.delete(cb);
@@ -802,6 +1102,7 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
     destroy() {
       if (pulseTimer !== undefined) clearInterval(pulseTimer);
       if (zoomTimer !== undefined) clearTimeout(zoomTimer);
+      if (reframeTimer !== undefined) clearTimeout(reframeTimer);
       if (labelsFrame !== 0) cancelAnimationFrame(labelsFrame);
       document.removeEventListener('keydown', onDocKey);
       container.removeEventListener('keydown', onCanvasKey);

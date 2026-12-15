@@ -29,7 +29,7 @@ const MIME: Record<string, string> = {
   '.ico': 'image/x-icon',
 };
 
-const openBody = z.object({ nodeId: z.string() });
+const openBody = z.object({ nodeId: z.string(), line: z.number().int().min(1).max(1_000_000).optional() });
 const layersBody = z.object({ folder: z.string(), layerId: z.string() });
 
 class HttpError extends Error {
@@ -215,11 +215,11 @@ export async function startServer(
         return send(res, 204, undefined, headers);
       }
       if (path === '/api/open') {
-        const { nodeId } = parse(openBody, await readJson(req));
+        const { nodeId, line } = parse(openBody, await readJson(req));
         const node = session.snapshot().nodes.find((n) => n.id === nodeId);
         if (!node || node.file === undefined) return send(res, 404, { error: 'Nodo no encontrado' }, headers);
         try {
-          await openInEditor(node, session.snapshot().root, session.snapshot().config, exec);
+          await openInEditor(node, session.snapshot().root, session.snapshot().config, exec, undefined, line);
         } catch (e) {
           return send(res, 500, { error: e instanceof Error ? e.message : String(e) }, headers);
         }

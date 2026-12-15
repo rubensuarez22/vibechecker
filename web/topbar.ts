@@ -1,12 +1,12 @@
-// Barra superior (doc de estilo §8): Estructura | Flujo, ruta, buscador, % confirmado, en vivo,
-// filtros de origen, aviso de capa exacta, línea base y banner de cambio de rama. La lógica es pura
-// (view.ts, topbarModel.ts); aquí solo DOM.
+// Barra superior en una fila (doc de estilo §8 y §12.6): Estructura | Flujo, ruta, buscador, cápsula de
+// certeza, Filtros y en vivo, más el banner de cambio de rama. La línea base vive en el panel de
+// Observaciones. La lógica es pura (view.ts, topbarModel.ts); aquí solo DOM.
 import type { ProjectSnapshot } from '../src/core/snapshot.js';
 import type { NodeId, Origin } from '../src/model/graph.js';
 import { post } from './api.js';
 import { h, isTyping, preserveFocus } from './dom.js';
 import { breadcrumb, search, type ViewEdge, type ViewNode } from './view.js';
-import { branchText, liveStatus, topbarModel } from './topbarModel.js';
+import { branchText, certaintyChip, filtersLabel, liveStatus, topbarModel } from './topbarModel.js';
 
 export interface TopbarActions {
   /** Abre los ancestros y selecciona. */
@@ -57,31 +57,55 @@ export function createTopbar(host: HTMLElement, actions: TopbarActions): Topbar 
   const results = h('ul', { id: 'vc-search-results', class: 'vc-results', role: 'listbox', 'aria-label': 'Resultados', hidden: true });
   const searchBox = h('div', { class: 'vc-search' }, input, h('kbd', { 'aria-hidden': 'true' }, '/'), results);
 
-  const pctText = h('span', { class: 'vc-pct-text' });
-  const pctFill = h('span', { class: 'vc-pct-fill' });
-  const pct = h('div', { class: 'vc-pct' }, pctText, h('span', { class: 'vc-pct-track', 'aria-hidden': 'true' }, pctFill));
+  // cápsula de certeza: `94 % confirmado · ⧖ 2 archivos esperando índice`
+  const chipPct = h('strong', {});
+  const chipGlyph = h('span', { class: 'glyph', 'aria-hidden': 'true' });
+  const chipText = h('span', {});
+  const chipMore = h('span', { class: 'vc-sr' });
+  const pct = h('p', { class: 'vc-certainty-chip', role: 'status' }, chipPct, ' confirmado', chipGlyph, chipText, chipMore);
   const liveGlyph = h('span', { class: 'glyph', 'aria-hidden': 'true' });
   const liveLabel = h('span');
   const live = h('div', { class: 'vc-live', role: 'status' }, liveGlyph, ' ', liveLabel);
 
-  const row1 = h('div', { class: 'vc-row1' }, brand, tabs, nav, h('div', { class: 'vc-flex' }), searchBox, pct, live);
-
-  // --- fila 2 ---------------------------------------------------------------------------------
+  // --- Filtros: panel con las casillas de origen ----------------------------------------------
   const boxes = ORIGIN_BOXES.map(([origin, label]) => {
     const cb = h('input', { type: 'checkbox', value: origin });
-    cb.addEventListener('change', () => actions.setOrigins(currentOrigins()));
+    cb.addEventListener('change', () => {
+      filtersBtn.textContent = filtersLabel(currentOrigins());
+      actions.setOrigins(currentOrigins());
+    });
     return { origin, cb, el: h('label', { class: 'vc-check' }, cb, label) };
   });
   const currentOrigins = (): Set<Origin> => new Set<Origin>(['production', ...boxes.filter((b) => b.cb.checked).map((b) => b.origin)]);
-  const filters = h('div', { class: 'vc-filters', role: 'group', 'aria-label': 'Mostrar también' },
-    h('span', { class: 'vc-muted' }, 'Mostrar también'), ...boxes.map((b) => b.el));
-  const exactGlyph = h('span', { class: 'glyph', 'aria-hidden': 'true' });
-  const exactLabel = h('span');
-  const exact = h('p', { class: 'vc-exact', hidden: true }, exactGlyph, exactLabel);
-  const outside = h('p', { class: 'vc-exact vc-muted', hidden: true });
-  const resetStatus = h('span', { class: 'vc-muted vc-action-status', role: 'status' });
-  const resetBtn = h('button', { type: 'button', class: 'vc-btn' }, 'Reiniciar línea base');
-  const row2 = h('div', { class: 'vc-row2' }, filters, exact, outside, h('div', { class: 'vc-flex' }), resetStatus, resetBtn);
+  const outside = h('p', { class: 'vc-muted small', hidden: true });
+  const filtersPanel = h('div', { class: 'vc-popover', id: 'vc-filters', role: 'dialog', 'aria-label': 'Filtros', hidden: true },
+    h('fieldset', { class: 'vc-filters' }, h('legend', { class: 'vc-muted' }, 'Mostrar también'), ...boxes.map((b) => b.el)),
+    outside);
+  const filtersBtn = h('button', {
+    type: 'button', class: 'vc-btn', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', 'aria-controls': 'vc-filters',
+  }, filtersLabel(new Set(['production'])));
+  const filtersBox = h('div', { class: 'vc-filters-box' }, filtersBtn, filtersPanel);
+  const setFiltersOpen = (open: boolean, refocus = false): void => {
+    filtersPanel.hidden = !open;
+    filtersBtn.setAttribute('aria-expanded', String(open));
+    if (open) boxes[0]?.cb.focus();
+    else if (refocus) filtersBtn.focus();
+  };
+  filtersBtn.addEventListener('click', () => setFiltersOpen(filtersPanel.hidden === true));
+  filtersPanel.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Escape') return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    setFiltersOpen(false, true);
+  });
+  document.addEventListener('pointerdown', (ev) => {
+    if (!filtersPanel.hidden && !filtersBox.contains(ev.target as Node)) setFiltersOpen(false);
+  });
+  filtersBox.addEventListener('focusout', (ev) => {
+    if (!filtersPanel.hidden && ev.relatedTarget instanceof Node && !filtersBox.contains(ev.relatedTarget)) setFiltersOpen(false);
+  });
+
+  const row1 = h('div', { class: 'vc-row1' }, brand, tabs, nav, h('div', { class: 'vc-flex' }), searchBox, pct, filtersBox, live);
 
   // --- banner de rama -------------------------------------------------------------------------
   const bannerText = h('p', { class: 'vc-banner-text' });
@@ -91,7 +115,7 @@ export function createTopbar(host: HTMLElement, actions: TopbarActions): Topbar 
   const banner = h('div', { class: 'vc-banner', role: 'region', 'aria-label': 'Cambio de rama', hidden: true },
     bannerText, bannerStatus, bannerReset, bannerKeep);
 
-  host.replaceChildren(row1, row2, banner);
+  host.replaceChildren(row1, banner);
 
   // --- ruta -----------------------------------------------------------------------------------
   const renderCrumbs = (): void => {
@@ -194,21 +218,10 @@ export function createTopbar(host: HTMLElement, actions: TopbarActions): Topbar 
       btn.setAttribute('aria-disabled', 'false');
     }
   };
-  let resetDone: ReturnType<typeof setTimeout> | undefined;
-  resetBtn.addEventListener('click', () => {
-    void resetBaseline(resetBtn, resetStatus).then((ok) => {
-      if (!ok) return;
-      resetStatus.textContent = 'Línea base reiniciada';
-      if (resetDone !== undefined) clearTimeout(resetDone);
-      resetDone = setTimeout(() => {
-        if (resetStatus.textContent === 'Línea base reiniciada') resetStatus.textContent = '';
-      }, 4000);
-    });
-  });
   const hideBanner = (): void => {
     const hadFocus = banner.contains(document.activeElement);
     banner.hidden = true;
-    if (hadFocus) resetBtn.focus();
+    if (hadFocus) (document.getElementById('vc-reset-baseline') ?? input).focus();
   };
   bannerReset.addEventListener('click', () => {
     void resetBaseline(bannerReset, bannerStatus).then((ok) => {
@@ -221,20 +234,18 @@ export function createTopbar(host: HTMLElement, actions: TopbarActions): Topbar 
   const renderStatus = (): void => {
     if (!snapshot) return;
     const m = topbarModel(snapshot, graph);
-    const head = m.percent === null ? '—' : `${m.percent} %`;
-    pctText.replaceChildren(h('strong', {}, head), m.confirmedText.slice(head.length));
-    pctFill.style.width = `${m.percent ?? 0}%`;
+    const c = certaintyChip(m.percent, snapshot.exact);
+    chipPct.textContent = c.pct;
+    chipGlyph.textContent = c.glyph ? ` · ${c.glyph}` : '';
+    chipGlyph.className = c.glyph === '⧖' ? 'glyph h-stale' : 'glyph h-nodata nodata';
+    chipText.textContent = c.text ? ` ${c.text}` : '';
+    chipMore.textContent = m.unresolved > 0 ? ` · ${m.unresolved} sin resolver` : '';
     const st = liveStatus(m.changes, { connected, paused });
     liveGlyph.textContent = st.glyph;
     liveGlyph.className = st.live ? 'glyph h-ok' : 'glyph h-nodata nodata';
     liveLabel.textContent = st.text;
     live.classList.toggle('vc-muted', !st.live);
-    if (m.exact) {
-      exact.hidden = false;
-      exactGlyph.textContent = m.exact.glyph;
-      exactGlyph.className = m.exact.glyph === '⧖' ? 'glyph h-stale' : 'glyph h-nodata nodata';
-      exactLabel.textContent = ` ${m.exact.text}`;
-    } else exact.hidden = true;
+    pct.title = m.exact ? m.exact.text : '';
     outside.hidden = m.outside === null;
     outside.textContent = m.outside ?? '';
   };

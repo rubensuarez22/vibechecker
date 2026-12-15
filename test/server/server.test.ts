@@ -154,6 +154,14 @@ describe('server', () => {
     expect(exec.mock.calls[0]![1]).toContain(join(session.snapshot().root, ORDER));
   });
 
+  it('POST /api/open opens at the given line; a bad line is 400', async () => {
+    const node = session.snapshot().nodes.find((n) => n.file === ORDER && n.kind !== 'group')!;
+    expect((await post('/api/open', { nodeId: node.id, line: 7 })).status).toBe(204);
+    const args = exec.mock.calls[0]![1] as string[];
+    expect(args.join(' ')).toMatch(/(--line 7 |:7$)/);
+    for (const line of [0, -1, 1.5, '3']) expect((await post('/api/open', { nodeId: node.id, line })).status).toBe(400);
+  });
+
   it('POST /api/open without file is 404; editor failure is 500', async () => {
     const group = session.snapshot().nodes.find((n) => n.file === undefined)!;
     expect((await post('/api/open', { nodeId: group.id })).status).toBe(404);

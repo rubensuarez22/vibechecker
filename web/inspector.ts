@@ -2,17 +2,31 @@
 // conexiones, funciones y «Abrir en Xcode». La lógica vive en inspectorModel.ts (pura); aquí solo DOM.
 import type { ProjectSnapshot } from '../src/core/snapshot.js';
 import type { Confidence, NodeId } from '../src/model/graph.js';
-import { post } from './api.js';
+import { getSource, post, type SourceExcerpt } from './api.js';
 import { h, platform, preserveFocus } from './dom.js';
 import type { Selection } from './canvas.js';
 import type { ViewEdge, ViewNode } from './view.js';
-import { edgeInspectorModel, editorLabel, inspectorModel, kindsText, layerChoice, type InspectorModel } from './inspectorModel.js';
+import {
+  edgeInspectorModel, editorLabel, inspectorModel, kindsText, layerChoice, observationInspectorModel, type InspectorModel,
+} from './inspectorModel.js';
+import type { Observation } from './observations.js';
+import { lineSwatch } from './observationsPanel.js';
 
 export interface Inspector {
   setSnapshot(s: ProjectSnapshot): void;
   setGraph(g: { nodes: ViewNode[]; edges: ViewEdge[] }): void;
   setSelection(sel: Selection): void;
+  /** Inspector de una observación (§12.4); `setSelection` lo sustituye. */
+  showObservation(o: Observation, index: number, total: number, actions: ObservationActions): void;
 }
+
+export interface ObservationActions {
+  /** Abre el editor en la referencia `refIndex`; rechaza con el motivo si no se pudo. */
+  open(o: Observation, refIndex: number): Promise<void>;
+  next(): void;
+}
+
+const baseName = (f: string): string => f.slice(f.lastIndexOf('/') + 1);
 
 const HINT = 'Tab recorre · / busca · Esc deselecciona';
 const SVG = 'http://www.w3.org/2000/svg';
@@ -227,8 +241,110 @@ export function createInspector(host: HTMLElement): Inspector {
     );
   };
 
+  // --- observación (§12.4) -------------------------------------------------------------------
+  let obsView: { o: Observation; index: number; total: number; actions: ObservationActions } | null = null;
+  /** Extractos por `archivo:línea`; se vacían con cada foto (el archivo pudo cambiar). */
+  const sources = new Map<string, SourceExcerpt | 'loading' | 'error'>();
+
+  const refButton = (o: Observation, i: number, actions: ObservationActions): HTMLElement => {
+    const r = o.refs[i]!;
+    const key = `ref:${i}`;
+    const b = h('button', { type: 'button', class: 'vc-linkbtn mono', 'data-key': key }, `${baseName(r.file)}:${r.line}`);
+    b.addEventListener('click', () => {
+      errors.delete(`obs-open`);
+      actions.open(o, i).catch((e: unknown) => {
+        errors.set('obs-open', errorText(e));
+        render();
+      });
+    });
+    return b;
+  };
+
+  const excerpt = (o: Observation, i: number, actions: ObservationActions): HTMLElement => {
+    const r = o.refs[i]!;
+    const key = `${r.file}:${r.line}`;
+    let st = sources.get(key);
+    if (st === undefined) {
+      st = 'loading';
+      sources.set(key, st);
+      getSource(r.file, r.line)
+        .then((x) => sources.set(key, x))
+        .catch(() => sources.set(key, 'error'))
+        .finally(() => {
+          if (obsView?.o.id === o.id) render();
+        });
+    }
+    const head = h('p', { class: 'vc-where-file mono vc-muted small' }, baseName(r.file));
+    if (st === 'loading') return h('div', { class: 'vc-where' }, head, h('p', { class: 'vc-muted small' }, 'Cargando…'));
+    if (st === 'error') {
+      return h('div', { class: 'vc-where' }, head,
+        h('p', { class: 'vc-muted small' }, 'No se pudo leer el archivo. ', refButton(o, i, actions)));
+    }
+    const code = h('ol', { class: 'vc-code mono', 'aria-label': `${baseName(r.file)}, líneas ${st.lines[0]?.n ?? r.line} a ${st.lines[st.lines.length - 1]?.n ?? r.line}` },
+      ...st.lines.map((l) => h('li', { class: l.n === r.line ? 'culprit' : '' },
+        h('span', { class: 'n', 'aria-hidden': 'true' }, String(l.n)), h('span', { class: 't' }, l.text === '' ? ' ' : l.text))));
+    return h('div', { class: 'vc-where' }, head, code);
+  };
+
+  const renderObservation = (s: ProjectSnapshot, v: NonNullable<typeof obsView>): void => {
+    const { o, actions } = v;
+    const m = observationInspectorModel(s, o, v.index, v.total);
+    const what = h('p', {});
+    if (o.kind === 'cycle') {
+      const names = o.title.split(' ↻ ');
+      names.forEach((n, i) => {
+        if (i > 0) what.append(i === names.length - 1 ? ' y ' : ', ');
+        what.append(h('span', { class: 'mono' }, n));
+      });
+      what.append(' se usan entre sí.');
+    } else {
+      what.append(h('span', { class: 'mono' }, o.fromName), ` ${o.verb} `, h('span', { class: 'mono' }, o.toName), `, que está declarado en ${o.toLayer}.`);
+    }
+    const where = h('div', { class: 'vc-where-list' }, ...m.where.map((_, i) => excerpt(o, i, actions)));
+    if (m.more > 0) {
+      const rest = o.refs.slice(m.where.length).map((_, k) => h('li', {}, refButton(o, m.where.length + k, actions)));
+      where.append(h('p', { class: 'vc-muted small' }, `y ${m.more} más`), h('ul', { class: 'vc-rows' }, ...rest));
+    }
+    const isCycle = o.kind === 'cycle';
+    const certainty = section('Certeza',
+      h('p', { class: 'vc-certainty' }, lineSwatch(o.confidence, 28, !isCycle), ' ', h('strong', {}, m.certainty.word)),
+      h('p', { class: 'vc-muted small' }, m.certainty.long));
+
+    // abrir: el nodo de origen de la arista (para `Tipo.miembro`), en la línea de la referencia
+    const ref = o.refs[0];
+    const fromNode = (() => {
+      const e = ref?.edgeId ? s.edges.find((x) => x.id === ref.edgeId) : undefined;
+      return s.nodes.find((n) => n.id === (e?.from ?? o.fromId));
+    })();
+    const open = ref && fromNode?.file !== undefined
+      ? h('button', { type: 'button', class: 'vc-btn primary', 'data-key': 'obs-open' },
+        editorLabel({ ...fromNode, file: ref.file, nameLine: ref.line }, s.config, platform()))
+      : null;
+    open?.addEventListener('click', () => {
+      errors.delete('obs-open');
+      actions.open(o, 0).catch((e: unknown) => {
+        errors.set('obs-open', errorText(e));
+        render();
+      });
+    });
+    const next = v.total > 1 ? h('button', { type: 'button', class: 'vc-btn', 'data-key': 'obs-next' }, 'Siguiente observación') : null;
+    next?.addEventListener('click', () => actions.next());
+
+    host.replaceChildren(
+      h('div', { class: 'vc-titleblock' },
+        h('p', { class: 'vc-lettering' }, m.kindLine),
+        h('h2', {}, m.title),
+        h('p', { class: 'vc-sub' }, m.subtitle)),
+      section('Qué', what),
+      section('Dónde', where),
+      certainty,
+      footer(open, errorLine('obs-open'), next),
+    );
+  };
+
   const render = (): void => {
     preserveFocus(host, () => {
+      if (snapshot && obsView) return renderObservation(snapshot, obsView);
       if (!snapshot || sel === null) return renderEmpty();
       if (sel.kind === 'node') renderNode(snapshot, sel.node.id);
       else renderEdge(snapshot, sel.edge);
@@ -239,6 +355,7 @@ export function createInspector(host: HTMLElement): Inspector {
   return {
     setSnapshot(s) {
       snapshot = s;
+      sources.clear();
       render();
     },
     setGraph(g) {
@@ -252,6 +369,12 @@ export function createInspector(host: HTMLElement): Inspector {
     },
     setSelection(next) {
       sel = next;
+      obsView = null;
+      render();
+    },
+    showObservation(o, index, total, actions) {
+      if (obsView?.o.id !== o.id) errors.delete('obs-open');
+      obsView = { o, index, total, actions };
       render();
     },
   };

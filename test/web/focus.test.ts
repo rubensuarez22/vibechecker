@@ -84,3 +84,76 @@ describe('isolatedView', () => {
     expect(v.edges.length).toBe(2);
   });
 });
+
+import { isolatedScene } from '../../web/focus.js';
+
+describe('isolatedScene', () => {
+  let session: ProjectSession;
+  let snap: ProjectSnapshot;
+  beforeAll(async () => {
+    session = await ProjectSession.open(BASIC, { watch: false, exact: false });
+    snap = session.snapshot();
+  });
+  afterAll(async () => { await session.close(); });
+
+  it('a violation: two lanes side by side, origin left and target right on the same row', () => {
+    const o = observations(snap, new Set(['production']))[1]!;
+    const sc = isolatedScene(snap, o, isolatedView(snap, o, new Set(['production'])), 2, 3);
+    expect(sc.lettering).toBe('Vista aislada · observación 2 de 3');
+    expect(sc.rule).toBe('Presentation no puede depender de Data. Capas adivinadas por carpeta: Sources/Basic/Presentation y Sources/Basic/Data.');
+    expect(sc.lanes.map((l) => [l.name, l.layer])).toEqual([['Presentation', 'presentation'], ['Data', 'data']]);
+    const origin = sc.nodes.find((n) => n.role === 'origin')!;
+    const target = sc.nodes.find((n) => n.role === 'target')!;
+    expect(origin).toMatchObject({ id: CVM, name: 'CheckoutViewModel', sub: 'origen', lane: 0 });
+    expect(target).toMatchObject({ id: ORDER_REPO, name: 'OrderRepository', sub: 'destino', lane: 1 });
+    expect(origin.y).toBe(target.y);
+    expect(origin.x).toBeLessThan(target.x);
+    for (const c of sc.nodes.filter((n) => n.role === 'context')) {
+      expect(c.lane).toBeUndefined();
+      expect(c.y).not.toBe(origin.y);
+    }
+    const obs = sc.edges.find((e) => e.role === 'observation')!;
+    expect(obs).toMatchObject({ from: CVM, to: ORDER_REPO, violation: true, sourceLabel: 'crea · línea 3', confidence: 'probable' });
+  });
+  it('several refs say «usa · N refs»; a cycle is one row with «↻ ciclo» on each arrow', () => {
+    const [grouped, , cyc] = observations(snap, new Set(['production']));
+    const g = isolatedScene(snap, grouped!, isolatedView(snap, grouped!, new Set(['production'])), 1, 3);
+    expect(g.edges.find((e) => e.role === 'observation')!.sourceLabel).toBe('usa · 2 refs');
+    const c = isolatedScene(snap, cyc!, isolatedView(snap, cyc!, new Set(['production'])), 3, 3);
+    expect(c.lanes).toEqual([]);
+    expect(new Set(c.nodes.map((n) => n.y)).size).toBe(1);
+    expect(c.edges.every((e) => e.midLabel === '↻ ciclo' && !e.violation)).toBe(true);
+  });
+});
+
+import { focusNote } from '../../web/focus.js';
+
+describe('focusNote', () => {
+  let session: ProjectSession;
+  let snap: ProjectSnapshot;
+  beforeAll(async () => {
+    session = await ProjectSession.open(BASIC, { watch: false, exact: false });
+    snap = session.snapshot();
+  });
+  afterAll(async () => { await session.close(); });
+
+  it('one note for the first violation in focus, and how many more there are', () => {
+    const obs = observations(snap, new Set(['production']));
+    const backdoorEdge = obs[1]!.refs[0]!.edgeId!;
+    const n = focusNote(obs, [[backdoorEdge]])!;
+    expect(n).toEqual({
+      title: '✕ Rompe capas: Presentation usa Data',
+      what: 'CheckoutViewModel.backdoor crea OrderRepository, que está declarado en Data.',
+      file: 'CheckoutViewModel.swift', path: 'Sources/Basic/Presentation/CheckoutViewModel.swift', line: 3,
+      word: 'probable',
+      short: 'Regla de VibeChecker. La flecha es probable porque el nombre solo coincide con este tipo; con el índice de Xcode quedaría confirmada.',
+      more: 0,
+    });
+    const all = obs.flatMap((o) => o.refs.map((r) => r.edgeId!)).filter(Boolean);
+    expect(focusNote(obs, [all])!.more).toBe(1);
+  });
+  it('no violation in focus → no note', () => {
+    expect(focusNote(observations(snap, new Set(['production'])), [])).toBeNull();
+    expect(focusNote(observations(snap, new Set(['production'])), [['nope']])).toBeNull();
+  });
+});

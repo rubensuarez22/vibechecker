@@ -22,6 +22,10 @@ describe('editorCommand', () => {
     expect(editorCommand(swiftNode({ nameLine: undefined }), root, defaultConfig(), 'darwin').args[1]).toBe('10');
     expect(editorCommand(swiftNode({ nameLine: undefined, range: undefined }), root, defaultConfig(), 'darwin').args[1]).toBe('1');
   });
+  it('an explicit line overrides the node line', () => {
+    expect(editorCommand(swiftNode(), root, defaultConfig(), 'darwin', 29)).toEqual({ cmd: 'xed', args: ['--line', '29', abs] });
+    expect(editorCommand(swiftNode(), root, defaultConfig(), 'linux', 29)).toEqual({ cmd: 'code', args: ['--goto', `${abs}:29`] });
+  });
   it('config.editor wins and uses that editor argument form', () => {
     const cfg = { ...defaultConfig(), editor: 'cursor' as const };
     expect(editorCommand(swiftNode(), root, cfg, 'darwin')).toEqual({ cmd: 'cursor', args: ['--goto', `${abs}:18`] });

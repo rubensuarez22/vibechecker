@@ -9,6 +9,8 @@ const tick = () => new Promise<void>((r) => setImmediate(r));
 
 const TYPE_KINDS = new Set(['class', 'struct', 'enum', 'protocol', 'union']);
 const FUNCTION_KINDS = new Set(['function', 'instanceMethod', 'classMethod', 'staticMethod', 'conversionFunction']);
+/** Aristas que son referencias a un tipo (la excepción del tipo movido solo vale para estas). */
+const TYPE_REF_KINDS = new Set<EdgeKind>(['uses', 'creates', 'inherits', 'implements']);
 const PROPERTY_KINDS = new Set(['instanceProperty', 'classProperty', 'staticProperty', 'variable', 'field']);
 
 type Sym = ExactSymbol & { parentUsr?: string };
@@ -48,8 +50,8 @@ export async function applyExact(
  * - Excepción (tipo movido de archivo): una arista rápida desde un archivo fresco hacia un destino
  *   que el índice no puede refutar (su archivo no es fresco o nunca se indexó, y ningún símbolo del
  *   índice lo asocia) se conserva con `awaitingConfirmation`, nunca confirmada, salvo que el índice
- *   haya resuelto algo desde ese origen en la línea de la evidencia. Si es ambigua, se queda solo
- *   con las candidatas no refutables. También la llamada
+ *   haya resuelto algo desde ese origen en la línea de la evidencia. Solo para referencias simples
+ *   a tipos (uses/creates/inherits/implements, sin candidatas): nunca llamadas ni ambiguas. También la llamada
  *   sin resolver en la línea de una ocurrencia de un símbolo del proyecto sin nodo.
  */
 export async function mergeExact(
@@ -282,7 +284,8 @@ export async function mergeExact(
     // flecha y tiene nodo. Entonces las flechas rápidas de este origen en esta línea quedan refutadas.
     const sym = syms.get(o.usr);
     if (sym === undefined || (callable(sym) && (typeNode.has(o.usr) || fnNode.has(o.usr) || initType.has(o.usr)))) {
-      const from = originAt(o.file, o.line, o.containerUsr);
+      // En `extension A: P` no hay nodo que contenga la línea: el origen es el subtipo.
+      const from = (roles.includes('baseOf') ? subtypeOf(o) : undefined) ?? originAt(o.file, o.line, o.containerUsr);
       if (from !== undefined) resolvedLine.add(`${from}\0${o.file}\0${o.line}`);
     }
     if (roles.includes('baseOf')) {
@@ -339,22 +342,13 @@ export async function mergeExact(
       edges.set(id, { ...e, awaitingConfirmation: true });
       continue;
     }
-    // El índice manda en archivos frescos, salvo hacia destinos que no puede ver (I1: tipo movido a
-    // un archivo nuevo; el ayudante no emite ni el símbolo viejo ni su referencia), y solo si el
-    // índice no resolvió nada desde este origen en la línea de la evidencia.
-    if (exactEdges.has(id) || resolvedLine.has(`${e.from}\0${e.evidence.file}\0${e.evidence.line}`)) continue;
-    const keep = (e.candidates ?? [e.to]).filter(unrefutable).sort();
-    if (keep.length === 0) continue;
-    const to = keep.includes(e.to) ? e.to : keep[0]!;
-    const kid = edgeId(e.from, to, e.kind);
-    if (exactEdges.has(kid) || (kid !== id && edges.has(kid))) continue;
-    const { candidates: _drop, ...rest } = e;
-    edges.set(kid, {
-      ...rest, id: kid, to,
-      confidence: keep.length > 1 ? 'ambiguous' : e.confidence === 'ambiguous' ? 'probable' : e.confidence,
-      ...(keep.length > 1 ? { candidates: keep } : {}),
-      awaitingConfirmation: true,
-    });
+    // El índice manda en archivos frescos. Única excepción (I1: tipo movido a un archivo nuevo; el
+    // ayudante no emite ni el símbolo viejo ni su referencia): una referencia simple a un tipo (sin
+    // candidatas, nunca una llamada) hacia un destino que el índice no puede refutar, si el índice
+    // no resolvió nada desde este origen en la línea de la evidencia.
+    if (exactEdges.has(id) || e.candidates !== undefined || e.confidence === 'ambiguous' || !TYPE_REF_KINDS.has(e.kind)) continue;
+    if (resolvedLine.has(`${e.from}\0${e.evidence.file}\0${e.evidence.line}`) || !unrefutable(e.to)) continue;
+    edges.set(id, { ...e, awaitingConfirmation: true });
   }
   for (const [id, e] of exactEdges) edges.set(id, e);
   const unresolved = fast.unresolved

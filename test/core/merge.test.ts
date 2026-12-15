@@ -761,16 +761,67 @@ describe('mergeExact (tipo movido de archivo después del build)', () => {
       expect(show(graph)).toEqual([`${e.id} probable true`]);
     });
 
-    it('P2: el tipo movido es una candidata que no es el destino: la arista queda hacia ella, esperando', async () => {
+    it('P2 (costo aceptado): un tipo movido que solo era candidata de una ambigua no se conserva hasta el próximo build', async () => {
+      // La excepción del tipo movido es solo para referencias simples a tipos (sin candidatas): una
+      // ambigua nunca se poda ni se conserva, porque las candidatas nunca compiladas dan falsos ⧖ (P9).
       const bT = q(B, 'B.T', 'type', 'struct', 2, 2, null, 'data');
       const zT = node('Zeta.swift', 'T', 'type', 'struct', 1, 1, 'data');
       const e: GraphEdge = { ...fastEdge(nWide.id, bT.id, 2), confidence: 'ambiguous', candidates: [bT.id, zT.id] };
       const fast: Graph = { nodes: new Map([nWide, bT, zT].map((n) => [n.id, n])), edges: new Map([[e.id, e]]), unresolved: [] };
       const f = base([{ usr: 'sBT', file: B, line: 2, roles: ['definition'] }], [{ usr: 'sBT', name: 'T', kind: 'struct', file: B, line: 2 }]);
       const { graph } = await mergeExact(fast, f, new Map([[A, 50], [B, 50], ['Zeta.swift', 200]]));
-      const kept = [...graph.edges.values()];
-      expect(kept).toEqual([{ id: edgeId(nWide.id, zT.id, 'uses'), from: nWide.id, to: zT.id, kind: 'uses', confidence: 'probable',
-        evidence: { file: A, line: 2 }, awaitingConfirmation: true }]);
+      expect(show(graph)).toEqual([]);
+    });
+
+    it('P9: llamada a la biblioteca estándar (el ayudante no emite nada) con candidatas [fresca, nunca indexada]: sin ⧖', async () => {
+      const run = q(A, 'A.run()', 'function', 'function', 2, 4, nWide.id);
+      const st = node('S.swift', 'Store', 'type', 'class', 1, 3, 'data');
+      const stAppend = q('S.swift', 'Store.append(_:)', 'function', 'function', 2, 2, st.id, 'data');
+      const mock = node('Tests/M.swift', 'Mock', 'type', 'class', 1, 3, 'data');
+      const mockAppend = q('Tests/M.swift', 'Mock.append(_:)', 'function', 'function', 2, 2, mock.id, 'data');
+      const amb: GraphEdge = { id: edgeId(run.id, stAppend.id, 'calls'), from: run.id, to: stAppend.id, kind: 'calls', confidence: 'ambiguous',
+        candidates: [stAppend.id, mockAppend.id], evidence: { file: A, line: 3 } };
+      const probable: GraphEdge = { id: edgeId(run.id, mockAppend.id, 'calls'), from: run.id, to: mockAppend.id, kind: 'calls', confidence: 'probable',
+        evidence: { file: A, line: 3 } };
+      const f: ExactFacts = {
+        symbols: [{ usr: 'sA', name: 'A', kind: 'class', file: A, line: 1 }, { usr: 'sRun', name: 'run()', kind: 'instanceMethod', file: A, line: 2, parentUsr: 'sA' },
+          { usr: 'sS', name: 'Store', kind: 'class', file: 'S.swift', line: 1 }, { usr: 'sSa', name: 'append(_:)', kind: 'instanceMethod', file: 'S.swift', line: 2, parentUsr: 'sS' }],
+        occurrences: [{ usr: 'sA', file: A, line: 1, roles: ['definition'] }, { usr: 'sRun', file: A, line: 2, roles: ['definition'] },
+          { usr: 'sS', file: 'S.swift', line: 1, roles: ['definition'] }, { usr: 'sSa', file: 'S.swift', line: 2, roles: ['definition'] }],
+        unitDates: new Map([[A, 100], ['S.swift', 100]]),
+      };
+      const nodes = new Map([nWide, run, st, stAppend, mock, mockAppend].map((n) => [n.id, n]));
+      const mt = new Map([[A, 50], ['S.swift', 50], ['Tests/M.swift', 10]]);
+      for (const e of [amb, probable]) {
+        const { graph } = await mergeExact({ nodes, edges: new Map([[e.id, e]]), unresolved: [] }, f, mt);
+        expect(show(graph)).toEqual([]);
+        expect(layerViolations(graph, defaultConfig())).toEqual([]);
+      }
+    });
+
+    it('P12x: la línea de `extension A: Foo` refuta con el subtipo como origen (ambigua o probable hacia un archivo nunca indexado)', async () => {
+      const a = node(A, 'A', 'type', 'class', 1, 3, 'presentation');
+      const fooB = { ...node(B, 'Foo', 'type', 'protocol', 1, 1, 'domain') };
+      const fooAux = node('Aux/F.swift', 'Foo', 'type', 'protocol', 1, 1, 'data');
+      const f: ExactFacts = {
+        symbols: [{ usr: 'sA', name: 'A', kind: 'class', file: A, line: 1 }, { usr: 'sFoo', name: 'Foo', kind: 'protocol', file: B, line: 1 },
+          { usr: 'sExt', name: 'A', kind: 'extension', file: 'E.swift', line: 1 }],
+        occurrences: [{ usr: 'sA', file: A, line: 1, roles: ['definition'] }, { usr: 'sFoo', file: B, line: 1, roles: ['definition'] },
+          { usr: 'sExt', file: 'E.swift', line: 1, roles: ['definition'] },
+          { usr: 'sA', file: 'E.swift', line: 1, roles: ['reference', 'extendedBy'], relatedUsr: 'sExt' },
+          { usr: 'sFoo', file: 'E.swift', line: 1, roles: ['reference', 'baseOf'], relatedUsr: 'sExt' }],
+        unitDates: new Map([[A, 100], [B, 100], ['E.swift', 100]]),
+      };
+      const nodes = new Map([a, fooB, fooAux].map((n) => [n.id, n]));
+      const mt = new Map([[A, 50], [B, 50], ['E.swift', 50], ['Aux/F.swift', 10]]);
+      const base1: GraphEdge = { id: edgeId(a.id, fooAux.id, 'implements'), from: a.id, to: fooAux.id, kind: 'implements', confidence: 'ambiguous',
+        candidates: [fooAux.id, fooB.id], evidence: { file: 'E.swift', line: 1 } };
+      const { candidates: _c, ...plain } = base1;
+      for (const e of [base1, { ...plain, confidence: 'probable' as const }]) {
+        const { graph } = await mergeExact({ nodes, edges: new Map([[e.id, e]]), unresolved: [] }, f, mt);
+        expect(show(graph)).toEqual([`${edgeId(a.id, fooB.id, 'implements')} confirmed false`]);
+        expect(layerViolations(graph, defaultConfig())).toEqual([]);
+      }
     });
 
     it('línea con dos referencias (una resuelta, otra al tipo movido): se refuta; vuelve con el próximo build', async () => {

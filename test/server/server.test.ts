@@ -241,6 +241,15 @@ describe('server', () => {
     expect((await fetch(`${base()}/api/snapshot`)).headers.get('x-frame-options')).toBe('DENY');
   });
 
+  it('POST /api/layers: a config made invalid on disk after open gives 409 and stays unchanged', async () => {
+    await writeFile(join(proj, '.vibechecker.json'), '{ roto');
+    const res = await post('/api/layers', { folder: 'Sources/Basic/Domain', layerId: 'domain' });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toContain('.vibechecker.json');
+    const { readFile } = await import('node:fs/promises');
+    expect(await readFile(join(proj, '.vibechecker.json'), 'utf8')).toBe('{ roto');
+  });
+
   it('POST /api/layers stores a posix relative path and rejects glob characters', async () => {
     expect((await post('/api/layers', { folder: 'Sources/**', layerId: 'domain' })).status).toBe(400);
     expect((await post('/api/layers', { folder: 'Sources/{a,b}', layerId: 'domain' })).status).toBe(400);

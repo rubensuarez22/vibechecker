@@ -201,6 +201,37 @@ describe('ProjectSession (capa rápida)', () => {
     expect(await readFile(join(root, '.vibechecker.json'), 'utf8')).toBe('{ not json');
   });
 
+  it('assignLayer re-reads .vibechecker.json: on-disk edits made after open and unknown keys survive', async () => {
+    const root = await copyBasic();
+    const s = await open(root);
+    const { defaultConfig } = await import('../../src/core/config.js');
+    const edited = {
+      ...defaultConfig(),
+      thresholds: { ...defaultConfig().thresholds, complexity: [3, 7] },
+      notaDelEquipo: 'no tocar',
+      layers: defaultConfig().layers.map((l) => (l.id === 'data' ? { ...l, color: '#123' } : l)),
+    };
+    await writeFile(join(root, '.vibechecker.json'), JSON.stringify(edited, null, 2));
+    await s.assignLayer('Sources/Basic/Data', 'domain');
+    const saved = JSON.parse(await readFile(join(root, '.vibechecker.json'), 'utf8')) as Record<string, any>;
+    expect(saved['thresholds'].complexity).toEqual([3, 7]);
+    expect(saved['notaDelEquipo']).toBe('no tocar');
+    expect(saved['layers'].find((l: any) => l.id === 'data').color).toBe('#123');
+    expect(saved['layers'].find((l: any) => l.id === 'domain').paths).toEqual(['Sources/Basic/Data/**']);
+    expect(s.snapshot().config.thresholds.complexity).toEqual([3, 7]);
+    const { readdir } = await import('node:fs/promises');
+    expect((await readdir(root)).filter((f) => f.startsWith('.vibechecker'))).toEqual(['.vibechecker.json']);
+  });
+
+  it('assignLayer: a .vibechecker.json made invalid after open is refused and left unchanged', async () => {
+    const root = await copyBasic();
+    const s = await open(root);
+    const bad = JSON.stringify({ version: 1, layers: 'nope' });
+    await writeFile(join(root, '.vibechecker.json'), bad);
+    await expect(s.assignLayer('Sources/Basic/Data', 'domain')).rejects.toThrow(/\.vibechecker\.json/);
+    expect(await readFile(join(root, '.vibechecker.json'), 'utf8')).toBe(bad);
+  });
+
   it('concurrent mutations are serialized and a throwing listener does not break the session', async () => {
     const root = await copyBasic();
     const s = await open(root);

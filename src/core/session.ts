@@ -10,7 +10,7 @@ import { loadSwiftFast, swiftExact } from '../lang/swift/index.js';
 import { loadTargetMap, type TargetMap } from '../lang/swift/targets.js';
 import type { Graph, GraphEdge, GraphNode, NodeId, SourceRange, UnresolvedCall } from '../model/graph.js';
 import { edgeId } from '../model/ids.js';
-import { assignFolderToLayer, CONFIG_FILE, loadConfig, saveConfig, type VibeConfig } from './config.js';
+import { assignFolderToLayer, CONFIG_FILE, defaultConfig, loadConfig, readConfigFile, saveConfig, type VibeConfig } from './config.js';
 import { buildResolveContext } from './context.js';
 import { every, runSteps, type Steps } from '../model/steps.js';
 import { runStepsAsync, StaleRun } from './cooperative.js';
@@ -135,7 +135,6 @@ export class ProjectSession {
   /** Se reemplaza entero (nunca se muta): una corrida que lo captura ve un lote completo o nada. */
   private files = new Map<string, FileEntry>();
   private config: VibeConfig;
-  private configError: string | undefined;
   private loaded: Loaded | undefined;
   private branch: string | null = null;
   private state!: State;
@@ -193,7 +192,6 @@ export class ProjectSession {
     private readonly timing: { watchDebounceMs: number; indexDebounceMs: number; indexPollMs: number; maxStaleMs: number },
   ) {
     this.config = config.config;
-    this.configError = config.warning;
   }
 
   static async open(root: string, opts: SessionOptions = {}): Promise<ProjectSession> {
@@ -317,13 +315,19 @@ export class ProjectSession {
   assignLayer(folder: string, layerId: string): Promise<void> {
     if (this.closed) return Promise.reject(new Error('La sesión está cerrada: no se guardó la capa'));
     return this.enqueue(async () => {
-      if (this.configError !== undefined) {
-        throw new Error(`No se guardó la capa: ${CONFIG_FILE} tiene un problema y no se va a sobrescribir. ${this.configError}`);
+      // Se relee del disco: el watcher ignora los dot-files y el archivo pudo cambiar desde la apertura.
+      const disk = await readConfigFile(this.root);
+      if (!disk.ok) {
+        throw new Error(`No se guardó la capa: ${CONFIG_FILE} tiene un problema y no se va a sobrescribir. ${disk.error}`);
       }
-      if (!this.config.layers.some((l) => l.id === layerId)) throw new Error(`Capa desconocida: ${layerId}`);
-      const next = assignFolderToLayer(this.config, toPosix(folder).replace(/\/+$/, ''), layerId);
+      if (!disk.config.layers.some((l) => l.id === layerId)) throw new Error(`Capa desconocida: ${layerId}`);
+      // Sobre el JSON crudo, para no perder claves desconocidas.
+      const raw = disk.raw ?? (defaultConfig() as unknown as Record<string, unknown>);
+      const next = assignFolderToLayer(raw as Record<string, unknown> & { layers: VibeConfig['layers'] }, toPosix(folder).replace(/\/+$/, ''), layerId);
       await saveConfig(this.root, next);
-      this.config = next;
+      const saved = await readConfigFile(this.root);
+      if (!saved.ok) throw new Error(`No se guardó la capa: ${saved.error}`);
+      this.config = saved.config;
       this.bump({ graph: true });
     }).then(() => this.settle());
   }

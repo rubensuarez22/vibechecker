@@ -1,4 +1,5 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 
@@ -42,31 +43,59 @@ export function defaultConfig(): VibeConfig {
 export async function loadConfig(
   projectRoot: string,
 ): Promise<{ config: VibeConfig; fromFile: boolean; warning?: string }> {
-  let raw: string;
+  const r = await readConfigFile(projectRoot);
+  if (r.ok) return r.raw === null ? { config: r.config, fromFile: false } : { config: r.config, fromFile: true };
+  return { config: defaultConfig(), fromFile: false, warning: `${r.error}; se usa la configuración por defecto` };
+}
+
+/**
+ * Lee y valida `.vibechecker.json` del disco. `raw` es el JSON tal cual (con claves desconocidas),
+ * o null si el archivo no existe (entonces `config` es la configuración por defecto).
+ */
+export async function readConfigFile(
+  projectRoot: string,
+): Promise<{ ok: true; raw: Record<string, unknown> | null; config: VibeConfig } | { ok: false; error: string }> {
+  let text: string;
   try {
-    raw = await readFile(join(projectRoot, CONFIG_FILE), 'utf8');
+    text = await readFile(join(projectRoot, CONFIG_FILE), 'utf8');
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT') return { config: defaultConfig(), fromFile: false };
-    return { config: defaultConfig(), fromFile: false, warning: `${CONFIG_FILE} no se pudo leer (${code ?? (e as Error).message}); se usa la configuración por defecto` };
+    if (code === 'ENOENT') return { ok: true, raw: null, config: defaultConfig() };
+    return { ok: false, error: `${CONFIG_FILE} no se pudo leer (${code ?? (e as Error).message})` };
   }
+  let json: unknown;
   try {
-    const parsed = configSchema.safeParse(JSON.parse(raw));
-    if (parsed.success) return { config: parsed.data, fromFile: true };
+    json = JSON.parse(text);
+  } catch (e) {
+    return { ok: false, error: `${CONFIG_FILE} no es JSON válido (${(e as Error).message})` };
+  }
+  const parsed = configSchema.safeParse(json);
+  if (!parsed.success) {
     const issue = parsed.error.issues[0];
     const where = issue ? `${issue.path.join('.') || '(root)'}: ${issue.message}` : 'invalid';
-    return { config: defaultConfig(), fromFile: false, warning: `${CONFIG_FILE} inválido (${where}); se usa la configuración por defecto` };
+    return { ok: false, error: `${CONFIG_FILE} inválido (${where})` };
+  }
+  return { ok: true, raw: json as Record<string, unknown>, config: parsed.data };
+}
+
+/** Escribe `.vibechecker.json` de forma atómica (temporal en la misma carpeta y rename). */
+export async function saveConfig(projectRoot: string, c: object): Promise<void> {
+  const target = join(projectRoot, CONFIG_FILE);
+  const tmp = join(projectRoot, `${CONFIG_FILE}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
+  try {
+    await writeFile(tmp, JSON.stringify(c, null, 2) + '\n', 'utf8');
+    await rename(tmp, target);
   } catch (e) {
-    return { config: defaultConfig(), fromFile: false, warning: `${CONFIG_FILE} no es JSON válido (${(e as Error).message}); se usa la configuración por defecto` };
+    await unlink(tmp).catch(() => {});
+    throw e;
   }
 }
 
-export async function saveConfig(projectRoot: string, c: VibeConfig): Promise<void> {
-  await writeFile(join(projectRoot, CONFIG_FILE), JSON.stringify(c, null, 2) + '\n', 'utf8');
-}
-
-/** Pura: agrega `${folder}/**` (confirmado) a la capa y lo quita de las demás. */
-export function assignFolderToLayer(c: VibeConfig, folder: string, layerId: string): VibeConfig {
+/**
+ * Pura: agrega `${folder}/**` (confirmado) a la capa y lo quita de las demás. Conserva cualquier
+ * otra clave del objeto y de cada capa (sirve sobre el JSON crudo del archivo).
+ */
+export function assignFolderToLayer<C extends { layers: LayerDef[] }>(c: C, folder: string, layerId: string): C {
   if (!c.layers.some((l) => l.id === layerId)) throw new Error(`Unknown layer: ${layerId}`);
   const glob = `${folder}/**`;
   return {

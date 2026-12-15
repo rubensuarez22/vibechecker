@@ -45,6 +45,10 @@ export async function applyExact(
  * - Los símbolos de archivos no frescos solo se asocian por nombre calificado, nunca por línea.
  * - Llamadas sin resolver (tope de candidatas): en un archivo fresco se descartan (el índice dice
  *   la verdad); en uno no fresco se conservan con `awaitingConfirmation`.
+ * - Excepción (tipo movido de archivo): si una ocurrencia de un archivo fresco apunta a un símbolo
+ *   del proyecto sin nodo, las aristas rápidas desde ese origen hacia destinos
+ *   que el índice no puede refutar (archivo no fresco o sin símbolo asociado) se conservan con
+ *   `awaitingConfirmation`, y también la llamada sin resolver de esa misma línea.
  */
 export async function mergeExact(
   fast: Graph,
@@ -253,6 +257,21 @@ export async function mergeExact(
     exactEdges.set(id, { id, from, to, kind, confidence: 'confirmed', evidence: { file: o.file, line: o.line } });
   };
 
+  // Ocurrencias de archivos frescos cuyo símbolo del proyecto no tiene nodo: p. ej. un tipo movido
+  // de archivo después del build (su id calificado en el archivo viejo ya no existe). Un símbolo de
+  // un archivo no fresco que sí se asocia por nombre calificado ya da una arista confirmada.
+  const pendingFrom = new Set<NodeId>();
+  const pendingLine = new Set<string>(); // `${from}\0${file}\0${line}`
+  const pending = (o: ExactOccurrence, from: NodeId | undefined, target: NodeId | undefined): void => {
+    const s = syms.get(o.usr);
+    if (s === undefined || from === undefined) return; // símbolo externo al proyecto
+    if (target !== undefined) return;
+    pendingFrom.add(from);
+    pendingLine.add(`${from}\0${o.file}\0${o.line}`);
+  };
+  const callable = (s: Sym | undefined): boolean =>
+    s !== undefined && (TYPE_KINDS.has(s.kind) || s.kind === 'constructor' || (FUNCTION_KINDS.has(s.kind) && !isAccessor(s)));
+
   for (const o of exact.occurrences) {
     await step();
     if (!fresh.has(o.file)) continue;
@@ -262,6 +281,7 @@ export async function mergeExact(
     if (roles.includes('baseOf')) {
       const sub = subtypeOf(o);
       const base = typeNode.get(o.usr);
+      if (TYPE_KINDS.has(syms.get(o.usr)?.kind ?? '')) pending(o, sub ?? originAt(o.file, o.line, o.containerUsr), base);
       if (sub !== undefined && base !== undefined) {
         add(sub, base, node(base)?.symbolKind === 'protocol' ? 'implements' : 'inherits', o);
       }
@@ -270,7 +290,10 @@ export async function mergeExact(
     if (roles.includes('call')) {
       const called = fnNode.get(o.usr);
       const created = initType.get(o.usr) ?? typeNode.get(o.usr);
-      if (called === undefined && created === undefined) continue;
+      if (called === undefined && created === undefined) {
+        if (callable(syms.get(o.usr))) pending(o, originAt(o.file, o.line, o.containerUsr), undefined);
+        continue;
+      }
       const from = originAt(o.file, o.line, o.containerUsr);
       if (from === undefined) continue;
       if (called !== undefined) { add(from, called, 'calls', o); continue; }
@@ -282,6 +305,7 @@ export async function mergeExact(
     }
     if (roles.includes('reference')) {
       const t = typeNode.get(o.usr);
+      if (TYPE_KINDS.has(syms.get(o.usr)?.kind ?? '')) pending(o, originAt(o.file, o.line, o.containerUsr), t);
       if (t === undefined) continue;
       const from = originAt(o.file, o.line, o.containerUsr);
       if (from !== undefined) add(from, t, 'uses', o);
@@ -294,13 +318,20 @@ export async function mergeExact(
 
   // ---- grafo resultante
   const edges = new Map<string, GraphEdge>();
+  const mapped = new Set<NodeId>([...typeNode.values(), ...fnNode.values(), ...initType.values()]);
+  /** Destino que el índice no puede refutar: vive en un archivo no fresco o ningún símbolo lo asocia. */
+  const unconfirmable = (to: NodeId): boolean => {
+    const f = node(to)?.file;
+    return f === undefined || !fresh.has(f) || !mapped.has(to);
+  };
   for (const [id, e] of fast.edges) {
-    if (fresh.has(e.evidence.file)) continue; // el índice manda en archivos frescos
+    // El índice manda en archivos frescos, salvo hacia destinos que no puede ubicar (I1: tipo movido).
+    if (fresh.has(e.evidence.file) && !(pendingFrom.has(e.from) && unconfirmable(e.to) && !exactEdges.has(id))) continue;
     edges.set(id, { ...e, awaitingConfirmation: true });
   }
   for (const [id, e] of exactEdges) edges.set(id, e);
   const unresolved = fast.unresolved
-    .filter((u) => !fresh.has(u.evidence.file))
+    .filter((u) => !fresh.has(u.evidence.file) || pendingLine.has(`${u.from}\0${u.evidence.file}\0${u.evidence.line}`))
     .map((u) => ({ ...u, awaitingConfirmation: true }));
 
   return {

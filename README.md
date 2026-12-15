@@ -46,7 +46,7 @@ VibeChecker never runs a project's build (Gradle, cargo, Python environments) wi
 
 ### Requirements
 
-- Node.js 20 or newer.
+- Node.js 22 or newer.
 - For the exact layer: macOS with Xcode (or a Swift toolchain), and the bundled index helper built once (see below). Without it, the map still works with the fast layer and says why the exact layer is off.
 
 ### Run it
@@ -59,9 +59,15 @@ npm run build
 # optional, macOS only: build the index helper for the exact layer
 (cd swift-helper && swift build -c release)
 
-npx vibechecker /path/to/MiApp            # or: node dist/cli.js /path/to/MiApp
-npx vibechecker /path/to/MiApp --port 4321 --no-open
+node dist/cli.js /path/to/MiApp
+node dist/cli.js /path/to/MiApp --port 4321 --no-open
+
+# or, to have a `vibechecker` command everywhere:
+npm link
+vibechecker /path/to/MiApp
 ```
+
+Don't use `npx vibechecker` here: outside this clone, npx would look the name up in the npm registry and could download and run a different package with the same name.
 
 `vibechecker [dir] [--port N | --port=N] [--no-open]`: `dir` defaults to the current folder, `--port` picks the port (a free one by default) and `--no-open` prints the URL instead of opening the browser. Stop it with Ctrl-C.
 

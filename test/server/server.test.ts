@@ -104,6 +104,24 @@ describe('server', () => {
     expect((await fetch(q('/assets/nope.js'))).status).toBe(404);
   });
 
+  it('serves .woff fonts as font/woff', async () => {
+    await writeFile(join(web, 'assets', 'f.woff'), 'wOFF');
+    expect((await fetch(q('/assets/f.woff'))).headers.get('content-type')).toBe('font/woff');
+  });
+
+  it('sends a restrictive Content-Security-Policy', async () => {
+    const csp = (await fetch(q('/'))).headers.get('content-security-policy') ?? '';
+    const dirs = Object.fromEntries(csp.split(';').map((d) => d.trim().split(/\s+/)).map(([k, ...v]) => [k, v.join(' ')]));
+    expect(dirs['default-src']).toBe("'self'");
+    expect(dirs['script-src']).toBe("'self'");
+    expect(dirs['style-src']).toBe("'self' 'unsafe-inline'");
+    expect(dirs['img-src']).toBe("'self' data:");
+    expect(dirs['font-src']).toContain("'self'");
+    expect(dirs['connect-src']).toBe(`'self' ws://127.0.0.1:${port()} ws://localhost:${port()}`);
+    expect(dirs['object-src']).toBe("'none'");
+    expect(dirs['frame-ancestors']).toBe("'none'");
+  });
+
   it('refuses static path traversal', async () => {
     const port = Number(new URL(server.url).port);
     for (const p of ['/assets/../../secret.txt', '/assets/..%2F..%2Fsecret.txt', '/assets/../../package.json', '/assets/%2e%2e/%2e%2e/secret.txt']) {
@@ -251,7 +269,11 @@ describe('server', () => {
   });
 
   it('POST /api/layers stores a posix relative path and rejects glob characters', async () => {
-    expect((await post('/api/layers', { folder: 'Sources/**', layerId: 'domain' })).status).toBe(400);
+    const glob = await post('/api/layers', { folder: 'Sources/**', layerId: 'domain' });
+    expect(glob.status).toBe(400);
+    expect(((await glob.json()) as { error: string }).error).toBe('La ruta contiene caracteres no admitidos (* ? [ ] { } ! ( ) | + @ \\)');
+    const out = await post('/api/layers', { folder: '../fuera', layerId: 'domain' });
+    expect(((await out.json()) as { error: string }).error).toBe('La carpeta debe estar dentro del proyecto');
     expect((await post('/api/layers', { folder: 'Sources/{a,b}', layerId: 'domain' })).status).toBe(400);
     expect((await post('/api/layers', { folder: '!x', layerId: 'domain' })).status).toBe(400);
     for (const f of ['@(a|b)', 'a+(b)', 'a\\b']) expect((await post('/api/layers', { folder: f, layerId: 'domain' })).status).toBe(400);

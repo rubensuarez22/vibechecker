@@ -230,12 +230,17 @@ export class ProjectSession {
       await s.close();
       throw e;
     }
-    if (s.exactEnabled) void s.refreshExact().catch(() => {}); // nunca rechaza; por si acaso
+    if (s.exactEnabled) s.background(s.refreshExact(), 'no se pudo leer el índice'); // nunca rechaza; por si acaso
     return s;
   }
 
   snapshot(): ProjectSnapshot {
     return this.snap!;
+  }
+
+  /** Archivos Swift analizados (dentro de algún target). */
+  analyzedFileCount(): number {
+    return this.files.size;
   }
 
   onPatch(l: (p: SnapshotPatch) => void): () => void {
@@ -778,7 +783,7 @@ export class ProjectSession {
         this.watchDirty.clear();
         void this.flush().catch(onError);
         // Sin almacén conocido, guardar también es buen momento para volver a buscarlo.
-        if (this.exactEnabled && this.store === null && Date.now() - this.lastLocate > 2000) void this.armIndex(true);
+        if (this.exactEnabled && this.store === null && Date.now() - this.lastLocate > 2000) this.background(this.armIndex(true), 'no se pudo buscar el índice');
       });
     });
     project.on('error', onError);
@@ -853,7 +858,7 @@ export class ProjectSession {
         if (refreshOnChange && store !== null) this.indexChanged();
       }
       if (this.store === null && this.poll === undefined && !this.closed) {
-        this.poll = setInterval(() => { void this.armIndex(true); }, this.timing.indexPollMs);
+        this.poll = setInterval(() => { this.background(this.armIndex(true), 'no se pudo buscar el índice'); }, this.timing.indexPollMs);
         this.poll.unref();
       } else if (this.store !== null && this.poll !== undefined) {
         clearInterval(this.poll);
@@ -864,7 +869,16 @@ export class ProjectSession {
   }
 
   private indexChanged(): void {
-    this.debounce('index', this.timing.indexDebounceMs, () => { void this.refreshExact(); });
+    this.debounce('index', this.timing.indexDebounceMs, () => {
+      this.background(this.refreshExact(), 'no se pudo releer el índice');
+    });
+  }
+
+  /** Tarea en segundo plano: un fallo se avisa (como los demás de la sesión), nunca queda sin atrapar. */
+  private background(p: Promise<unknown>, what: string): void {
+    p.catch((e: unknown) => {
+      if (!this.closed) console.warn(`vibechecker: ${what}: ${message(e)}`);
+    });
   }
 }
 

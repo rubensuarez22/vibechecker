@@ -22,6 +22,7 @@ const MIME: Record<string, string> = {
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
   '.json': 'application/json; charset=utf-8',
   '.map': 'application/json; charset=utf-8',
   '.png': 'image/png',
@@ -107,6 +108,21 @@ export async function startServer(
   const cookieName = (): string => `${COOKIE_PREFIX}${port}`;
   const origins = (): string[] => [`http://127.0.0.1:${port}`, `http://localhost:${port}`];
 
+  // Cytoscape y los nodos HTML ponen estilos en línea ('unsafe-inline' solo para estilos); las
+  // fuentes van empaquetadas; el socket va al mismo origen (se nombra explícito por Safari).
+  const csp = (): string => [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data:",
+    "font-src 'self'",
+    `connect-src 'self' ws://127.0.0.1:${port} ws://localhost:${port}`,
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join('; ');
+
   const hostOk = (req: IncomingMessage): boolean => {
     const h = req.headers.host;
     return h === `127.0.0.1:${port}` || h === `localhost:${port}`;
@@ -183,7 +199,10 @@ export async function startServer(
         const snap = session.snapshot();
         const root = resolve(snap.root);
         const target = resolve(root, folder);
-        if (folder === '' || isAbsolute(folder) || GLOB_CHARS.test(folder) || target === root || !target.startsWith(root + sep)) {
+        if (GLOB_CHARS.test(folder)) {
+          return send(res, 400, { error: 'La ruta contiene caracteres no admitidos (* ? [ ] { } ! ( ) | + @ \\)' }, headers);
+        }
+        if (folder === '' || isAbsolute(folder) || target === root || !target.startsWith(root + sep)) {
           return send(res, 400, { error: 'La carpeta debe estar dentro del proyecto' }, headers);
         }
         if (!snap.config.layers.some((l) => l.id === layerId)) return send(res, 400, { error: 'Capa desconocida' }, headers);
@@ -202,7 +221,7 @@ export async function startServer(
     res.setHeader('referrer-policy', 'no-referrer');
     res.setHeader('x-content-type-options', 'nosniff');
     res.setHeader('x-frame-options', 'DENY');
-    res.setHeader('content-security-policy', "frame-ancestors 'none'");
+    res.setHeader('content-security-policy', csp());
     if (!hostOk(req)) return send(res, 403, { error: 'Host no permitido' });
     route(req, res).catch((e: unknown) => {
       if (res.headersSent) return void res.destroy();

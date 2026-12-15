@@ -251,6 +251,24 @@ describe('ProjectSession (capa rápida)', () => {
     expect(patches.at(-1)!.excludedSwiftFiles).toBe(1);
   });
 
+  it('a failing background index refresh is reported, never an unhandled rejection', async () => {
+    const root = await copyBasic();
+    const s = await ProjectSession.open(root, { watch: false, exact: false, timing: { indexDebounceMs: 1 } });
+    sessions.push(s);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      (s as unknown as { refreshExact: () => Promise<void> }).refreshExact = () => Promise.reject(new Error('índice roto'));
+      (s as unknown as { indexChanged: () => void }).indexChanged();
+      await new Promise((r) => setTimeout(r, 50));
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(warn.mock.calls.some((c) => String(c[0]).includes('índice roto'))).toBe(true);
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
   it('concurrent mutations are serialized and a throwing listener does not break the session', async () => {
     const root = await copyBasic();
     const s = await open(root);

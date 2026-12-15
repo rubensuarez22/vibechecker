@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // vibechecker [dir=.] [--port N] [--no-open]
+import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import open from 'open';
@@ -32,7 +33,23 @@ async function main(): Promise<void> {
     console.error(USAGE);
     process.exit(2);
   }
-  const session = await ProjectSession.open(resolve(args.dir));
+  const dir = resolve(args.dir);
+  const st = await stat(dir).catch(() => null);
+  if (st === null) {
+    console.error(`vibechecker: La carpeta no existe: ${dir}`);
+    process.exit(1);
+  }
+  if (!st.isDirectory()) {
+    console.error(`vibechecker: La ruta no es una carpeta: ${dir}`);
+    process.exit(1);
+  }
+  const session = await ProjectSession.open(dir);
+  if (session.analyzedFileCount() === 0) {
+    const outside = session.snapshot().excludedSwiftFiles;
+    console.warn(outside > 0
+      ? `vibechecker: aviso: no hay archivos Swift dentro de un target en ${dir} (${outside} fuera de todo target); el mapa queda vacío.`
+      : `vibechecker: aviso: no hay archivos Swift en ${dir}; el mapa queda vacío hasta que agregues alguno.`);
+  }
   const server = await startServer(session, {
     port: args.port,
     webDir: fileURLToPath(new URL('./web/', import.meta.url)),

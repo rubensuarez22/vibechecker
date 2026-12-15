@@ -9,6 +9,10 @@ import type { Violation } from './rules.js';
 
 export type ChangeKind = 'added' | 'removed' | 'modified';
 
+/** Proyecto en la raíz: `none` = sin .xcodeproj/.xcworkspace/Package.swift (sin capa exacta ni targets). */
+export type ProjectKind = 'xcodeproj' | 'xcworkspace' | 'swiftpm' | 'none';
+export interface ProjectInfo { kind: ProjectKind }
+
 export interface ProjectSnapshot {
   root: string;
   nodes: GraphNode[];
@@ -25,6 +29,7 @@ export interface ProjectSnapshot {
   skippedFiles: { file: string; reason: string }[];
   /** `.swift` que ningún target compila (sin manifiestos ni dependencias): no se analizan. */
   excludedSwiftFiles: number;
+  project: ProjectInfo;
   /** Nodos de la línea base que ya no existen; parent = ancestro vivo más cercano. */
   ghosts: GraphNode[];
 }
@@ -49,6 +54,7 @@ export interface SnapshotPatch {
   branch: string | null;
   ghosts: GraphNode[];
   excludedSwiftFiles: number;
+  project: ProjectInfo;
   config?: VibeConfig;
   skippedFiles?: { file: string; reason: string }[];
 }
@@ -164,6 +170,7 @@ export function* diffSnapshotsSteps(a: ProjectSnapshot, b: ProjectSnapshot): Ste
     branch: b.branch,
     ghosts: byId(b.ghosts),
     excludedSwiftFiles: b.excludedSwiftFiles,
+    project: b.project,
   };
   if (!same(a.config, b.config)) p.config = b.config;
   if (!same(a.skippedFiles, b.skippedFiles)) p.skippedFiles = b.skippedFiles;
@@ -194,6 +201,7 @@ export function applyPatch(a: ProjectSnapshot, p: SnapshotPatch): ProjectSnapsho
     config: p.config ?? a.config,
     skippedFiles: p.skippedFiles ?? a.skippedFiles,
     excludedSwiftFiles: p.excludedSwiftFiles,
+    project: p.project,
     ghosts: byId(p.ghosts),
   };
 }
@@ -211,5 +219,6 @@ export function isEmptyPatch(a: ProjectSnapshot, p: SnapshotPatch): boolean {
     && same(a.cycles, p.cycles)
     && same(a.sessionChanges, p.sessionChanges)
     && same(a.exact, p.exact)
+    && same(a.project, p.project)
     && same(byId(a.ghosts), p.ghosts);
 }

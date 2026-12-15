@@ -4,6 +4,7 @@ import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import open from 'open';
+import { findProjectRoot, projectRootNotice } from './core/projectRoot.js';
 import { ProjectSession } from './core/session.js';
 import { startServer } from './server/server.js';
 
@@ -33,16 +34,22 @@ async function main(): Promise<void> {
     console.error(USAGE);
     process.exit(2);
   }
-  const dir = resolve(args.dir);
-  const st = await stat(dir).catch(() => null);
+  const given = resolve(args.dir);
+  const st = await stat(given).catch(() => null);
   if (st === null) {
-    console.error(`vibechecker: La carpeta no existe: ${dir}`);
+    console.error(`vibechecker: La carpeta no existe: ${given}`);
     process.exit(1);
   }
   if (!st.isDirectory()) {
-    console.error(`vibechecker: La ruta no es una carpeta: ${dir}`);
+    console.error(`vibechecker: La ruta no es una carpeta: ${given}`);
     process.exit(1);
   }
+  // sin proyecto en la carpeta dada, sube hasta el proyecto (sin pasar de la raíz git)
+  const found = findProjectRoot(given);
+  const dir = found.root;
+  const notice = projectRootNotice(found);
+  if (notice?.level === 'info') console.log(notice.text);
+  else if (notice) console.warn(`vibechecker: ${notice.text}`);
   const session = await ProjectSession.open(dir);
   if (session.analyzedFileCount() === 0) {
     const outside = session.snapshot().excludedSwiftFiles;

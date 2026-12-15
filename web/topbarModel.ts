@@ -1,6 +1,6 @@
 // Modelo de la barra superior (puro, sin DOM).
 import type { ExactStatus } from '../src/lang/analyzer.js';
-import type { ProjectSnapshot } from '../src/core/snapshot.js';
+import type { ProjectInfo, ProjectSnapshot } from '../src/core/snapshot.js';
 import { confirmedPercent, type ViewEdge, type ViewNode } from './view.js';
 
 export interface TopbarModel {
@@ -14,7 +14,11 @@ export interface TopbarModel {
   exact: { glyph: string; text: string } | null;
   /** `N archivos Swift fuera de todo target` (apagado), o null si no hay ninguno. */
   outside: string | null;
+  /** Aviso apagado sin .xcodeproj/.xcworkspace/Package.swift, o null. */
+  noProject: string | null;
 }
+
+const NO_PROJECT = 'sin proyecto Xcode: sin capa exacta ni targets';
 
 export function topbarModel(s: ProjectSnapshot, g: { nodes: ViewNode[]; edges: ViewEdge[] }): TopbarModel {
   const percent = confirmedPercent(g.edges);
@@ -24,7 +28,8 @@ export function topbarModel(s: ProjectSnapshot, g: { nodes: ViewNode[]; edges: V
   const confirmedText = unresolved > 0 ? `${head} · ${unresolved} sin resolver` : head;
   const n = s.excludedSwiftFiles ?? 0;
   const outside = n > 0 ? `${n} ${n === 1 ? 'archivo' : 'archivos'} Swift fuera de todo target` : null;
-  return { percent, unresolved, confirmedText, changes: Object.keys(s.sessionChanges).length, exact: exactNotice(s.exact), outside };
+  const noProject = s.project?.kind === 'none' ? NO_PROJECT : null;
+  return { percent, unresolved, confirmedText, changes: Object.keys(s.sessionChanges).length, exact: exactNotice(s.exact), outside, noProject };
 }
 
 /**
@@ -56,11 +61,12 @@ export function branchText(from: string | null, to: string | null): string {
 
 /**
  * Cápsula de certeza de la barra (una fila): `0 % confirmado · ◌ sin índice de Xcode`,
- * `94 % confirmado · ⧖ 2 archivos esperando índice`, o solo `100 % confirmado`.
+ * `94 % confirmado · ⧖ 2 archivos esperando índice`, o solo `100 % confirmado`. Sin proyecto, sin índice:
+ * `0 % confirmado · ◌ sin proyecto Xcode: sin capa exacta ni targets`.
  */
-export function certaintyChip(percent: number | null, e: ExactStatus): { pct: string; glyph: string; text: string } {
+export function certaintyChip(percent: number | null, e: ExactStatus, project?: ProjectInfo): { pct: string; glyph: string; text: string } {
   const pct = percent === null ? '—' : `${percent} %`;
-  if (!e.available) return { pct, glyph: '◌', text: 'sin índice de Xcode' };
+  if (!e.available) return { pct, glyph: '◌', text: project?.kind === 'none' ? NO_PROJECT : 'sin índice de Xcode' };
   if (e.staleFiles > 0) {
     const n = e.staleFiles;
     return { pct, glyph: '⧖', text: `${n} ${n === 1 ? 'archivo' : 'archivos'} esperando índice` };

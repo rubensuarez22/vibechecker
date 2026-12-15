@@ -26,6 +26,7 @@ async function baseSnapshot(): Promise<ProjectSnapshot> {
     config,
     skippedFiles: [],
     excludedSwiftFiles: 0,
+    project: { kind: 'swiftpm' },
     ghosts: [],
   };
 }
@@ -79,6 +80,16 @@ describe('diffSnapshots / applyPatch', () => {
     expect(norm(applyPatch(a, p))).toEqual(norm(b));
     // ida y vuelta: también de b a a
     expect(norm(applyPatch(b, diffSnapshots(b, a)))).toEqual(norm(a));
+  });
+
+  it('project travels in the patch and a change is never an empty patch', async () => {
+    const a = await baseSnapshot();
+    const b: ProjectSnapshot = { ...a, project: { kind: 'none' } };
+    const p = diffSnapshots(a, b);
+    expect(p.project).toEqual({ kind: 'none' });
+    expect(isEmptyPatch(a, p)).toBe(false);
+    expect(applyPatch(a, p).project).toEqual({ kind: 'none' });
+    expect(isEmptyPatch(a, diffSnapshots(a, { ...a, project: { kind: 'swiftpm' } }))).toBe(true);
   });
 
   it('excludedSwiftFiles travels in the patch and a change is never an empty patch', async () => {

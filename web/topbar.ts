@@ -234,7 +234,7 @@ export function createTopbar(host: HTMLElement, actions: TopbarActions): Topbar 
   const renderStatus = (): void => {
     if (!snapshot) return;
     const m = topbarModel(snapshot, graph);
-    const c = certaintyChip(m.percent, snapshot.exact);
+    const c = certaintyChip(m.percent, snapshot.exact, snapshot.project);
     chipPct.textContent = c.pct;
     chipGlyph.textContent = c.glyph ? ` · ${c.glyph}` : '';
     chipGlyph.className = c.glyph === '⧖' ? 'glyph h-stale' : 'glyph h-nodata nodata';
@@ -247,7 +247,7 @@ export function createTopbar(host: HTMLElement, actions: TopbarActions): Topbar 
     liveLabel.textContent = st.live ? 'En vivo' : st.text;
     live.title = st.text;
     live.classList.toggle('vc-muted', !st.live);
-    pct.title = m.exact ? m.exact.text : '';
+    pct.title = m.noProject ?? (m.exact ? m.exact.text : '');
     outside.hidden = m.outside === null;
     outside.textContent = m.outside ?? '';
   };

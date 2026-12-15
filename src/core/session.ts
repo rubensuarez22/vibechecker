@@ -17,10 +17,11 @@ import { runStepsAsync, StaleRun } from './cooperative.js';
 import { findCyclesSteps } from './cycles.js';
 import { applyExact } from './merge.js';
 import { computeMetricsSteps, type NodeMetrics } from './metrics.js';
+import { projectKindAt } from './projectRoot.js';
 import { layerViolationsSteps, type Violation } from './rules.js';
 import {
   diffSnapshotsSteps, isEmptyPatch, normalizeSnapshotSteps,
-  type ChangeKind, type ProjectSnapshot, type SnapshotPatch,
+  type ChangeKind, type ProjectInfo, type ProjectSnapshot, type SnapshotPatch,
 } from './snapshot.js';
 
 /** Carpetas que ni se analizan ni se vigilan. */
@@ -146,6 +147,8 @@ export class ProjectSession {
   private config: VibeConfig;
   private loaded: Loaded | undefined;
   private branch: string | null = null;
+  /** Proyecto en la raíz (fijo en la sesión). */
+  private project: ProjectInfo = { kind: 'none' };
   private state!: State;
   private baseline: Baseline = { nodes: new Map(), hashes: new Map() };
   private snap: ProjectSnapshot | undefined;
@@ -214,6 +217,7 @@ export class ProjectSession {
       maxStaleMs: opts.timing?.maxStaleMs ?? MAX_STALE_MS,
     });
     s.branch = await readBranch(head);
+    s.project = { kind: projectKindAt(abs) };
     const ready = s.watching ? s.startWatchers() : Promise.resolve();
     try {
       await s.enqueue(async () => {
@@ -736,6 +740,7 @@ export class ProjectSession {
       config: inp.config,
       skippedFiles,
       excludedSwiftFiles: inp.excluded.size,
+      project: this.project,
       ghosts,
     });
   }

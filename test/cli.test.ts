@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,6 +50,32 @@ describe('cli', () => {
       const r = await runCli([dir, '--no-open']);
       expect(r.out).toContain('VibeChecker: http');
       expect(r.err).toContain('no hay archivos Swift');
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  }, 40_000);
+
+  it('una subcarpeta sin proyecto dentro de un repositorio: sube hasta el proyecto y lo dice', async () => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'vc-cli-')));
+    try {
+      await mkdir(join(dir, '.git'));
+      await mkdir(join(dir, 'MiApp.xcodeproj'));
+      await mkdir(join(dir, 'App/Checkout'), { recursive: true });
+      await writeFile(join(dir, 'App/Checkout/Cart.swift'), 'struct Cart {}\n');
+      const r = await runCli([join(dir, 'App/Checkout'), '--no-open']);
+      expect(r.out).toContain('VibeChecker: http');
+      expect(r.out).toContain(`Proyecto Xcode encontrado en ${dir}; se analiza desde ahí.`);
+      expect(r.err).not.toContain('sin proyecto Xcode');
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  }, 40_000);
+
+  it('sin proyecto Xcode ni paquete: avisa que no hay capa exacta ni targets', async () => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'vc-cli-')));
+    try {
+      await writeFile(join(dir, 'Cart.swift'), 'struct Cart {}\n');
+      const r = await runCli([dir, '--no-open']);
+      expect(r.out).toContain('VibeChecker: http');
+      expect(r.err).toContain('sin proyecto Xcode');
+      expect(r.err).toContain('sin capa exacta ni targets');
+      expect(r.out).not.toContain('se analiza desde ahí');
     } finally { await rm(dir, { recursive: true, force: true }); }
   }, 40_000);
 });

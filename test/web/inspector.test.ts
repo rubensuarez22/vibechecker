@@ -195,6 +195,13 @@ describe('barra superior (modelo puro)', () => {
     expect(topbarModel({ ...snap, excludedSwiftFiles: 7 }, g).outside).toBe('7 archivos Swift fuera de todo target');
   });
 
+  it('aviso apagado sin proyecto Xcode', () => {
+    const g = visibleGraph(snap, allOpen(snap));
+    expect(topbarModel({ ...snap, project: { kind: 'none' } }, g).noProject).toBe('sin proyecto Xcode: sin capa exacta ni targets');
+    expect(topbarModel({ ...snap, project: { kind: 'xcodeproj' } }, g).noProject).toBeNull();
+    expect(topbarModel({ ...snap, project: { kind: 'swiftpm' } }, g).noProject).toBeNull();
+  });
+
   it('cambios de la sesión y estado en vivo', () => {
     const s: ProjectSnapshot = { ...snap, sessionChanges: { [CVM]: 'modified', [WARM]: 'added', x: 'removed' } };
     expect(topbarModel(s, visibleGraph(s, allOpen(s))).changes).toBe(3);
@@ -319,6 +326,9 @@ describe('barra en una fila', () => {
     expect(certaintyChip(94, { available: true, indexedFiles: 10, staleFiles: 1 })).toEqual({ pct: '94 %', glyph: '⧖', text: '1 archivo esperando índice' });
     expect(certaintyChip(100, { available: true, indexedFiles: 10, staleFiles: 0 })).toEqual({ pct: '100 %', glyph: '', text: '' });
     expect(certaintyChip(null, off)).toEqual({ pct: '—', glyph: '◌', text: 'sin índice de Xcode' });
+    // sin proyecto, la cápsula dice por qué no hay capa exacta
+    expect(certaintyChip(0, off, { kind: 'none' })).toEqual({ pct: '0 %', glyph: '◌', text: 'sin proyecto Xcode: sin capa exacta ni targets' });
+    expect(certaintyChip(0, off, { kind: 'xcodeproj' })).toEqual({ pct: '0 %', glyph: '◌', text: 'sin índice de Xcode' });
   });
   it('el botón Filtros cuenta los orígenes extra activos', () => {
     expect(filtersLabel(new Set(['production']))).toBe('Filtros');

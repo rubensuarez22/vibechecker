@@ -638,12 +638,59 @@ describe('mergeExact (tipo movido de archivo después del build)', () => {
     expect([...graph.edges.keys()]).toEqual([eT.id]);
   });
 
-  it('sin ocurrencias pendientes en ese origen, las aristas rápidas de un archivo fresco se eliminan como antes', async () => {
+  it('hechos realistas (X.swift borrado: el ayudante no emite sT ni la referencia): A→Y#T se conserva esperando, con su violación', async () => {
+    // swift-helper solo registra definiciones de archivos en disco y solo emite ocurrencias de esos USR.
     const e = fastEdge(nA.id, nT.id, 2);
     const fast: Graph = { nodes: new Map([nA, nT].map((n) => [n.id, n])), edges: new Map([[e.id, e]]), unresolved: [] };
+    const realistic: ExactFacts = {
+      symbols: [{ usr: 'sA', name: 'A', kind: 'class', file: A, line: 1 }],
+      occurrences: [{ usr: 'sA', file: A, line: 1, roles: ['definition'] }],
+      unitDates: new Map([[A, 100]]),
+    };
+    const { graph } = await mergeExact(fast, realistic, new Map([[A, 50], [Y, 200]]));
+    expect([...graph.edges.values()]).toEqual([{ ...e, awaitingConfirmation: true }]);
+    expect(graph.edges.get(e.id)!.confidence).toBe('probable');
+    expect(layerViolations(graph, defaultConfig()).map((v) => v.edgeId)).toEqual([e.id]);
+  });
+
+  it('una candidata que el índice refutó no reaparece esperando junto a la confirmada (aunque otra referencia no se asocie)', async () => {
+    const C = 'C.swift';
+    const DEP = '.build/checkouts/Dep/Sources/Dep/Session.swift';
+    const nWide = node(A, 'A', 'type', 'class', 1, 9);
+    const fooB = node(B, 'Foo', 'type', 'struct', 1, 1);
+    const fooC = node(C, 'Foo', 'type', 'struct', 1, 1);
+    const amb = (to: string): GraphEdge => ({ ...fastEdge(nWide.id, to, 2), confidence: 'ambiguous' });
+    const e1 = amb(fooB.id);
+    const e2 = amb(fooC.id);
+    const fast: Graph = {
+      nodes: new Map([nWide, fooB, fooC].map((n) => [n.id, n])), edges: new Map([[e1.id, e1], [e2.id, e2]]), unresolved: [],
+    };
+    const f: ExactFacts = {
+      symbols: [
+        { usr: 'sA', name: 'A', kind: 'class', file: A, line: 1 },
+        { usr: 'sFoo', name: 'Foo', kind: 'struct', file: B, line: 1 },
+        { usr: 'sCFoo', name: 'Foo', kind: 'struct', file: C, line: 1 },
+        { usr: 'sDep', name: 'Session', kind: 'class', file: DEP, line: 3 },
+      ],
+      occurrences: [
+        { usr: 'sA', file: A, line: 1, roles: ['definition'] },
+        { usr: 'sFoo', file: A, line: 2, roles: ['reference'] },
+        { usr: 'sDep', file: A, line: 4, roles: ['reference'] },
+      ],
+      unitDates: new Map([[A, 100], [B, 100], [C, 100], [DEP, 100]]),
+    };
+    const { graph } = await mergeExact(fast, f, new Map([[A, 50], [B, 200], [C, 200]]));
+    expect([...graph.edges.values()].map((x) => `${x.id} ${x.confidence} ${x.awaitingConfirmation ?? false}`))
+      .toEqual([`${e1.id} confirmed false`]);
+  });
+
+  it('destino en un archivo viejo que el índice conoce y no se referencia desde el origen: refutado, se elimina', async () => {
+    const tInX = node(X, 'T', 'type', 'struct', 1, 1, 'data');
+    const e = fastEdge(nA.id, tInX.id, 2);
+    const fast: Graph = { nodes: new Map([nA, tInX].map((n) => [n.id, n])), edges: new Map([[e.id, e]]), unresolved: [] };
     const f = facts();
     f.occurrences = f.occurrences.filter((o) => o.file !== A || o.roles.includes('definition'));
-    const { graph } = await mergeExact(fast, f, mtimes);
+    const { graph } = await mergeExact(fast, f, new Map([[A, 50], [X, 200]]));
     expect(graph.edges.size).toBe(0);
   });
 

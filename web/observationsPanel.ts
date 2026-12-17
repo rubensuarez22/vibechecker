@@ -63,7 +63,7 @@ export function createObservationsPanel(host: HTMLElement, actions: Observations
   const sub = h('p', { class: 'vc-obs-sub vc-muted' });
   const list = h('ul', {
     class: 'vc-obs-list', role: 'listbox', tabindex: '0', 'aria-label': 'Observaciones para revisar',
-    'aria-keyshortcuts': 'ArrowUp ArrowDown Enter Escape',
+    'aria-keyshortcuts': 'ArrowUp ArrowDown Enter Escape O',
   });
   const empty = h('div', { class: 'vc-obs-empty', hidden: true },
     h('p', {}, 'Nada que revisar'),
@@ -99,11 +99,20 @@ export function createObservationsPanel(host: HTMLElement, actions: Observations
       if (scroll) li.scrollIntoView({ block: 'nearest' });
     } else list.removeAttribute('aria-activedescendant');
   };
+  /** Plegado (< 1200 px) es cuando la barra de 44 px está visible. */
+  const folded = (): boolean => toggle.offsetParent !== null;
+  /** Cierra el panel encima del lienzo; si el foco estaba dentro, vuelve a la barra (si no, caería en <body>). */
+  const fold = (): void => {
+    if (!host.classList.contains('open')) return;
+    const inside = host.contains(document.activeElement);
+    setOpen(false);
+    if (inside && folded()) toggle.focus();
+  };
   const choose = (i: number): void => {
     const o = items[i];
     if (!o) return;
     active = i;
-    setOpen(false);
+    fold();
     actions.select(o.id);
   };
   list.addEventListener('keydown', (ev) => {
@@ -115,17 +124,31 @@ export function createObservationsPanel(host: HTMLElement, actions: Observations
     } else if (ev.key === 'Enter' || ev.key === ' ') {
       ev.preventDefault();
       choose(active);
+    } else if ((ev.key === 'o' || ev.key === 'O') && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+      // el enlace al archivo de cada fila, con el teclado (una opción de listbox no lleva controles dentro)
+      const o = items[active];
+      if (o && o.refs.length > 0) {
+        ev.preventDefault();
+        actions.open(o, 0);
+      }
     } else if (ev.key === 'Escape') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      setOpen(false);
-      actions.select(null);
+      // un Esc hace una sola cosa: cerrar el panel plegado, o salir de la observación elegida;
+      // sin nada de eso sigue hasta el lienzo, que quita la selección del mapa
+      if (host.classList.contains('open')) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        fold();
+      } else if (selected !== null) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        actions.select(null);
+      }
     }
   });
   host.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape' && host.classList.contains('open')) {
-      setOpen(false);
-      toggle.focus();
+      ev.stopPropagation(); // que el mismo Esc no salga también de la vista aislada
+      fold();
     }
   });
 
@@ -138,7 +161,7 @@ export function createObservationsPanel(host: HTMLElement, actions: Observations
     const ref = o.refs[0];
     const fileLink = (): HTMLElement | string => {
       if (!ref) return '';
-      const a = h('span', { class: 'mono vc-link', title: 'Abrir en el editor' }, `${baseName(ref.file)}:${ref.line}`);
+      const a = h('span', { class: 'mono vc-link', title: 'Abrir en el editor (tecla O)' }, `${baseName(ref.file)}:${ref.line}`);
       a.addEventListener('click', (ev) => {
         ev.stopPropagation();
         actions.open(o, 0);

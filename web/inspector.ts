@@ -244,8 +244,14 @@ export function createInspector(host: HTMLElement): Inspector {
 
   // --- observación (§12.4) -------------------------------------------------------------------
   let obsView: { o: Observation; index: number; total: number; actions: ObservationActions } | null = null;
-  /** Extractos por `archivo:línea`; se vacían con cada foto (el archivo pudo cambiar). */
-  const sources = new Map<string, SourceExcerpt | 'loading' | 'error'>();
+  /**
+   * Extractos por `archivo:línea`. Con cada foto el archivo pudo cambiar: se vuelve a pedir, pero el
+   * extracto anterior sigue a la vista hasta que llega el nuevo (sin «Cargando…» en cada patch), y una
+   * respuesta de una foto anterior nunca pisa la de una más nueva.
+   */
+  interface SourceEntry { value?: SourceExcerpt | 'error'; got: number; asked: number }
+  const sources = new Map<string, SourceEntry>();
+  let generation = 0;
 
   const refButton = (o: Observation, i: number, actions: ObservationActions, uses = 1): HTMLElement => {
     const r = o.refs[i]!;
@@ -265,22 +271,30 @@ export function createInspector(host: HTMLElement): Inspector {
     const i = row.refIndex;
     const r = o.refs[i]!;
     const key = `${r.file}:${r.line}`;
-    let st = sources.get(key);
-    if (st === undefined) {
-      st = 'loading';
-      sources.set(key, st);
-      getSource(r.file, r.line)
-        .then((x) => sources.set(key, x))
-        .catch(() => sources.set(key, 'error'))
-        .finally(() => {
-          if (obsView?.o.id === o.id) render();
-        });
+    let entry = sources.get(key);
+    if (entry === undefined) sources.set(key, (entry = { got: -1, asked: -1 }));
+    if (entry.asked < generation) {
+      const e = entry;
+      const g = (e.asked = generation);
+      const settle = (v: SourceExcerpt | 'error'): void => {
+        if (g < e.got) return; // ya llegó una respuesta más nueva
+        const changed = JSON.stringify(v) !== JSON.stringify(e.value);
+        e.value = v;
+        e.got = g;
+        if (changed && obsView?.o.id === o.id) render();
+      };
+      getSource(r.file, r.line).then(settle, () => settle('error'));
     }
+    const st = entry.value ?? 'loading';
     const head = h('p', { class: 'vc-where-file mono vc-muted small' }, row.uses > 1 ? `${baseName(r.file)} · ${whereRowText(row)}` : baseName(r.file));
     if (st === 'loading') return h('div', { class: 'vc-where' }, head, h('p', { class: 'vc-muted small' }, 'Cargando…'));
     if (st === 'error') {
       return h('div', { class: 'vc-where' }, head,
         h('p', { class: 'vc-muted small' }, 'No se pudo leer el archivo. ', refButton(o, i, actions, row.uses)));
+    }
+    if (st.lines.length === 0) {
+      return h('div', { class: 'vc-where' }, head,
+        h('p', { class: 'vc-muted small' }, `La línea ${r.line} ya no está en el archivo. `, refButton(o, i, actions, row.uses)));
     }
     const code = h('ol', { class: 'vc-code mono', 'aria-label': `${baseName(r.file)}, líneas ${st.lines[0]?.n ?? r.line} a ${st.lines[st.lines.length - 1]?.n ?? r.line}` },
       ...st.lines.map((l) => h('li', { class: l.n === r.line ? 'culprit' : '' },
@@ -357,7 +371,8 @@ export function createInspector(host: HTMLElement): Inspector {
   return {
     setSnapshot(s) {
       snapshot = s;
-      sources.clear();
+      generation++;
+      if (sources.size > 200) sources.clear();
       render();
     },
     setGraph(g) {

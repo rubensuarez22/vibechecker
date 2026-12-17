@@ -275,8 +275,19 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
   let tokens = readTokens();
   /** Escena de la vista aislada; null en el mapa completo. */
   let iso: IsolatedScene | null = null;
-  /** Llegó una foto (o cambió el filtro) mientras se veía la vista aislada: se repinta al volver. */
-  let dirty = false;
+  /**
+   * Llegó una foto (o cambió el filtro) mientras se veía la vista aislada: se repinta al volver, con el
+   * layout que habría tocado ('view' si cambió el filtro) y el pulso de lo que cambió entretanto.
+   */
+  let pending: { reason: 'patch' | 'view'; prev: ProjectSnapshot; changed: Set<NodeId> } | null = null;
+  /** Lo último que se anunció: el lector de pantalla no repite lo mismo en cada patch. */
+  let announced = '';
+  let selLine = '';
+  const announce = (text: string): void => {
+    if (text === announced) return;
+    announced = text;
+    live.textContent = text;
+  };
   let savedView: { zoom: number; pan: cytoscape.Position } | null = null;
   const isoLabels = new Map<string, HTMLElement>();
   const exitListeners = new Set<() => void>();
@@ -311,8 +322,7 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
       const e = edgeById.get(selectedEdge);
       if (e) sel = { kind: 'edge', edge: e };
     }
-    if (sel?.kind === 'node') live.textContent = `Seleccionado: ${describeNode(sel.node)}`;
-    else if (sel?.kind === 'edge') live.textContent = 'Flecha seleccionada';
+    selLine = sel?.kind === 'node' ? `Seleccionado: ${describeNode(sel.node)}` : sel?.kind === 'edge' ? 'Flecha seleccionada' : '';
     applyFocus();
     for (const cb of selectListeners) cb(sel);
   };
@@ -353,6 +363,7 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
       }
     }
     renderNote(content);
+    if (!iso) announce([selLine, content ? `${content.title}. ${content.what}` : ''].filter(Boolean).join(' '));
   };
 
   const renderNote = (n: FocusNote | null): void => {
@@ -368,7 +379,6 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
       h('p', { class: 'vc-muted small' }, n.short),
     );
     if (n.more > 0) note.append(h('p', { class: 'vc-muted small' }, `+${n.more} más en el inspector`));
-    live.textContent = `${live.textContent ?? ''} ${n.title}. ${n.what}`.trim();
     placeNote();
   };
 
@@ -863,7 +873,7 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
     mapLettering.hidden = true;
     scheduleLabels();
     reframe(cy.elements('.iso'));
-    live.textContent = `${scene.lettering}. ${scene.rule}`;
+    announce(`${scene.lettering}. ${scene.rule}`);
   };
 
   const showFull = (): void => {
@@ -880,9 +890,11 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
       programmaticView(() => cy.viewport({ zoom: v.zoom, pan: v.pan }));
       savedView = null;
     }
-    if (dirty) {
-      dirty = false;
-      render('patch');
+    if (pending) {
+      const p = pending;
+      pending = null;
+      render(p.reason);
+      pulseChanged(p.prev, snapshot, p.changed);
     } else emitSelect();
     scheduleLabels();
   };
@@ -915,6 +927,26 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
       pulseTimer = undefined;
     }
   };
+  /** Pulso de los nodos modificados en `changed` que se ven ahora. */
+  const pulseChanged = (prev: ProjectSnapshot, s: ProjectSnapshot, changed?: ReadonlySet<NodeId>): void => {
+    if (!changed || changed.size === 0) return;
+    const byId = new Map<NodeId, { parent: NodeId | null }>();
+    for (const n of s.nodes) byId.set(n.id, n);
+    for (const n of s.ghosts) byId.set(n.id, n);
+    for (const n of prev.nodes) if (!byId.has(n.id)) byId.set(n.id, n);
+    const targets = new Set<NodeId>();
+    for (const id of changed) {
+      const v = visibleFor(id, byId);
+      if (v !== null && viewById.get(v)?.change === 'modified') targets.add(v);
+    }
+    startPulse(targets);
+  };
+  /** En la vista aislada el mapa no se repinta, pero la barra y el inspector siguen al día. */
+  const notifyHidden = (): void => {
+    const g = visibleGraph(snapshot, state);
+    for (const cb of renderListeners) cb(g);
+  };
+
   const startPulse = (ids: Iterable<NodeId>): void => {
     if (prefersReducedMotion()) return;
     const now = Date.now();
@@ -1071,27 +1103,21 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
       const prev = snapshot;
       snapshot = s;
       if (iso) {
-        dirty = true;
+        pending ??= { reason: 'patch', prev, changed: new Set() };
+        for (const id of changed ?? []) pending.changed.add(id);
+        notifyHidden();
         return;
       }
       render('patch');
-      if (changed && changed.size > 0) {
-        const byId = new Map<NodeId, { parent: NodeId | null }>();
-        for (const n of s.nodes) byId.set(n.id, n);
-        for (const n of s.ghosts) byId.set(n.id, n);
-        for (const n of prev.nodes) if (!byId.has(n.id)) byId.set(n.id, n);
-        const targets = new Set<NodeId>();
-        for (const id of changed) {
-          const v = visibleFor(id, byId);
-          if (v !== null && viewById.get(v)?.change === 'modified') targets.add(v);
-        }
-        startPulse(targets);
-      }
+      pulseChanged(prev, s, changed);
     },
     setOrigins(origins) {
       state.origins = new Set(origins);
-      if (iso) dirty = true;
-      else render('view');
+      if (iso) {
+        pending ??= { reason: 'view', prev: snapshot, changed: new Set() };
+        pending.reason = 'view';
+        notifyHidden();
+      } else render('view');
     },
     getViewState() {
       return { expanded: new Set(state.expanded), origins: new Set(state.origins), selected: state.selected };

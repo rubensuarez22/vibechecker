@@ -10,6 +10,7 @@ import { z } from 'zod';
 import type { ProjectSession } from '../core/session.js';
 import { defaultExecutor, openInEditor, type Executor } from './openInEditor.js';
 import { snapshotJson } from './snapshotJson.js';
+import { readLineRange, type NumberedLine } from './sourceLines.js';
 
 const MAX_BODY = 64 * 1024;
 const COOKIE_PREFIX = 'vc_key_'; // las cookies ignoran el puerto: un nombre por instancia
@@ -163,17 +164,12 @@ export async function startServer(
     if (!/^\d+$/.test(lineText) || Number(lineText) < 1 || !/^\d+$/.test(ctxText)) return send(res, 400, { error: 'Línea inválida' }, headers);
     const line = Number(lineText);
     const context = Math.min(3, Number(ctxText));
-    let text: string;
+    let lines: NumberedLine[];
     try {
-      text = await readFile(abs, 'utf8');
+      lines = await readLineRange(abs, Math.max(1, line - context), line + context);
     } catch {
       return send(res, 404, { error: 'Archivo desconocido' }, headers);
     }
-    const all = text.split('\n');
-    const from = Math.max(1, line - context);
-    const to = Math.min(all.length, line + context);
-    const lines: { n: number; text: string }[] = [];
-    for (let n = from; n <= to; n++) lines.push({ n, text: (all[n - 1] ?? '').replace(/\r$/, '') });
     return send(res, 200, { file, lines }, headers);
   }
 

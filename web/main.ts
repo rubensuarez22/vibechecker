@@ -96,7 +96,7 @@ function start(): void {
       document.getElementById('vc-canvas')?.focus({ preventScroll: true });
     },
     setOrigins(origins) {
-      canvas?.setOrigins(origins);
+      quietPanel(() => canvas?.setOrigins(origins));
       refreshObservations();
     },
   });
@@ -127,6 +127,19 @@ function start(): void {
       openRef(o, i).catch((e: unknown) => showNotice(`No se pudo abrir el editor: ${errorText(e)}`));
     },
   });
+  /**
+   * Mientras se aplica una foto o un filtro, el render del lienzo no repinta el panel: lo hace una
+   * sola vez `refreshObservations`, ya con la lista nueva.
+   */
+  let panelQuiet = false;
+  const quietPanel = (fn: () => void): void => {
+    panelQuiet = true;
+    try {
+      fn();
+    } finally {
+      panelQuiet = false;
+    }
+  };
   const updatePanel = (): void => {
     if (snapshot) panel.update(snapshot, obs, selectedObs, levelName());
   };
@@ -197,7 +210,7 @@ function start(): void {
       canvas.onRender((g) => {
         topbar.setGraph(g);
         inspector.setGraph(g);
-        updatePanel();
+        if (!panelQuiet) updatePanel();
       });
       canvas.onSelect((sel) => {
         lastSel = sel;
@@ -213,7 +226,7 @@ function start(): void {
         canvas,
         snapshot: () => snapshot,
       };
-    } else canvas.update(next, changed);
+    } else quietPanel(() => canvas!.update(next, changed));
     topbar.setSnapshot(next);
     inspector.setSnapshot(next);
     refreshObservations();

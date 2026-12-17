@@ -7,8 +7,12 @@ export const VERB: Record<EdgeKind, string> = {
   calls: 'llama a', uses: 'usa', creates: 'crea', implements: 'implementa', inherits: 'hereda de',
 };
 
+/** Una foto no cambia: el mapa se arma una vez por foto y lo comparten todos (solo lectura). */
+const byIdMemo = new WeakMap<ProjectSnapshot, ReadonlyMap<NodeId, GraphNode>>();
 export function nodesById(s: ProjectSnapshot): Map<NodeId, GraphNode> {
-  return new Map(s.nodes.map((n) => [n.id, n]));
+  let m = byIdMemo.get(s);
+  if (!m) byIdMemo.set(s, (m = new Map(s.nodes.map((n) => [n.id, n]))));
+  return m as Map<NodeId, GraphNode>;
 }
 
 /** `Cache.load()` para miembros; el nombre a secas para tipos y grupos. */

@@ -451,9 +451,10 @@ const KIND_WORD: Record<EdgeKind, string> = {
 /**
  * Etiquetas de una flecha (estilo-elegido §12.6). `source` va anclada al origen y solo existe en
  * violaciones: `✕ crea · línea 3` o `✕ 3 refs`. `mid` lleva `?`, `↻ ciclo`, `⧖ esperando
- * confirmación` y `N refs` (este último, solo si no lo dice ya `source`).
+ * confirmación` y `N refs` (este último, solo si no lo dice ya `source`). `reverse`: la flecha opuesta,
+ * si se ve; cuando las dos están en el ciclo, «↻ ciclo» va solo en la de id menor (no se enciman).
  */
-export function edgeLabels(e: ViewEdge): { source: string; mid: string } {
+export function edgeLabels(e: ViewEdge, reverse?: ViewEdge): { source: string; mid: string } {
   let source = '';
   if (e.violation) {
     source = e.count > 1 ? `✕ ${e.count} refs`
@@ -461,7 +462,7 @@ export function edgeLabels(e: ViewEdge): { source: string; mid: string } {
   }
   const parts: string[] = [];
   if (e.confidence === 'ambiguous') parts.push('?');
-  if (e.inCycle) parts.push('↻ ciclo');
+  if (e.inCycle && !(reverse?.inCycle && reverse.id < e.id)) parts.push('↻ ciclo');
   if (e.awaiting) parts.push('⧖ esperando confirmación');
   if (e.count > 1 && !e.violation) parts.push(`${e.count} refs`);
   // «?» solo: espacios finos para que el objetivo de clic mida al menos 20 × 20 px

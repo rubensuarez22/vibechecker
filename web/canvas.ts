@@ -748,8 +748,9 @@ export function createCanvas(container: HTMLElement, initial: ProjectSnapshot): 
         if (m.inside()) m.remove();
       });
       // 4) aristas
+      const byEnds = new Map(g.edges.map((e) => [`${e.from}\u0000${e.to}`, e]));
       for (const e of g.edges) {
-        const labels = edgeLabels(e);
+        const labels = edgeLabels(e, byEnds.get(`${e.to}\u0000${e.from}`));
         const data = {
           id: e.id, source: e.from, target: e.to, label: labels.mid, sourceLabel: labels.source,
           srcOffset: sourceOffset(labels.source, tokens['font-sans'] || 'sans-serif'),

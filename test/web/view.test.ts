@@ -101,6 +101,17 @@ describe('visibleGraph sobre Basic', () => {
     expect(edgeLabels({ ...base, count: 1, inCycle: true, awaiting: true })).toEqual({ source: '', mid: '↻ ciclo · ⧖ esperando confirmación' });
   });
 
+  it('dos flechas opuestas del mismo ciclo dicen «↻ ciclo» una sola vez', () => {
+    const ab: ViewEdge = { id: 'a->b', from: 'a', to: 'b', kinds: ['uses'], confidence: 'probable', count: 1, inCycle: true, awaiting: false };
+    const ba: ViewEdge = { ...ab, id: 'b->a', from: 'b', to: 'a' };
+    expect(edgeLabels(ab, ba).mid).toBe('↻ ciclo');
+    expect(edgeLabels(ba, ab).mid).toBe('');
+    // lo demás de la segunda flecha se queda
+    expect(edgeLabels({ ...ba, count: 2 }, ab).mid).toBe('2 refs');
+    // sin la opuesta en el ciclo, cada una lleva el suyo
+    expect(edgeLabels(ba, { ...ab, inCycle: false }).mid).toBe('↻ ciclo');
+  });
+
   it('«adivinada» una sola vez: en la rotulación del lienzo, no en franjas ni grupos abiertos', () => {
     const g = visibleGraph(snap, state([BASIC_GROUP, PRESENTATION, DATA]));
     expect(guessNotice(snap, g, ['MiApp', 'Basic'])).toBe('MiApp › Basic · capas adivinadas por carpeta');

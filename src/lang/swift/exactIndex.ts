@@ -46,11 +46,15 @@ function inside(root: string, p: string): boolean {
   return p === root || p.startsWith(root.endsWith(sep) ? root : root + sep);
 }
 
-async function readPlistJson(file: string): Promise<Record<string, unknown> | null> {
+/**
+ * `WorkspacePath` de un info.plist de DerivedData (XML o binario). Con `-extract … raw`, no con
+ * `-convert json`: los plist reales llevan `LastAccessedDate` y un <date> no se convierte a JSON.
+ */
+async function readWorkspacePath(file: string): Promise<string | null> {
   try {
-    const { stdout } = await execFileP('plutil', ['-convert', 'json', '-o', '-', file], { maxBuffer: 1 << 22 });
-    const v: unknown = JSON.parse(stdout);
-    return typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : null;
+    const { stdout } = await execFileP('plutil', ['-extract', 'WorkspacePath', 'raw', '-o', '-', file], { maxBuffer: 1 << 22 });
+    const ws = stdout.replace(/\r?\n$/, '');
+    return ws === '' ? null : ws;
   } catch {
     return null;
   }
@@ -72,9 +76,8 @@ export async function findIndexStore(projectRoot: string, opts: { home?: string 
   for (const e of entries.sort()) {
     const plist = join(derived, e, 'info.plist');
     if (!(await canRead(plist))) continue;
-    const info = await readPlistJson(plist);
-    const ws = info?.['WorkspacePath'];
-    if (typeof ws !== 'string') continue;
+    const ws = await readWorkspacePath(plist);
+    if (ws === null) continue;
     if (!inside(root, await real(ws)) && !inside(resolve(projectRoot), resolve(ws))) continue;
     const store = join(derived, e, 'Index.noindex', 'DataStore');
     if (!(await isDir(store))) continue;

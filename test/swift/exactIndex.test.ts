@@ -254,6 +254,38 @@ describe.skipIf(!mac)('findIndexStore (DerivedData)', () => {
     }
   });
 
+  // Los info.plist reales de Xcode llevan LastAccessedDate (<date>): `plutil -convert json` no los acepta.
+  const realisticPlist = (ws: string) =>
+    `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n\t<key>LastAccessedDate</key>\n\t<date>2026-12-01T10:20:30Z</date>\n\t<key>WorkspacePath</key>\n\t<string>${ws}</string>\n</dict>\n</plist>\n`;
+
+  it('lee WorkspacePath de un info.plist con fecha (XML y binario), en la raíz y debajo de ella', async () => {
+    const home = await realpath(await mkdtemp(join(tmpdir(), 'vc-home-')));
+    const proj = await realpath(await mkdtemp(join(tmpdir(), 'vc-proj-')));
+    try {
+      const dd = join(home, 'Library/Developer/Xcode/DerivedData');
+      // proyecto en la raíz, plist XML con fecha
+      const xml = join(dd, 'MiApp-xml');
+      await mkdir(join(xml, 'Index.noindex/DataStore/v5/units'), { recursive: true });
+      await writeFile(join(xml, 'info.plist'), realisticPlist(join(proj, 'MiApp.xcodeproj')));
+      expect(await findIndexStore(proj, { home })).toBe(join(xml, 'Index.noindex', 'DataStore'));
+
+      // proyecto debajo de la raíz, plist binario con fecha
+      const other = await realpath(await mkdtemp(join(tmpdir(), 'vc-proj-')));
+      try {
+        const bin = join(dd, 'Checkout-bin');
+        await mkdir(join(bin, 'Index.noindex/DataStore/v5/units'), { recursive: true });
+        await writeFile(join(bin, 'info.plist'), realisticPlist(join(other, 'Checkout/Checkout.xcworkspace')));
+        await run('plutil', ['-convert', 'binary1', join(bin, 'info.plist')]);
+        expect(await findIndexStore(other, { home })).toBe(join(bin, 'Index.noindex', 'DataStore'));
+      } finally {
+        await rm(other, { recursive: true, force: true });
+      }
+    } finally {
+      await rm(home, { recursive: true, force: true });
+      await rm(proj, { recursive: true, force: true });
+    }
+  });
+
   it('ignora un DerivedData fuera del proyecto', async () => {
     const home = await mkdtemp(join(tmpdir(), 'vc-home-'));
     const proj = await mkdtemp(join(tmpdir(), 'vc-proj-'));
